@@ -188,10 +188,10 @@ the matching template.
 
 1. **A stale fetch showed a closed job posting as open.** The fetch tool
    returned an old stored copy of the posting page, from before it closed.
-   Now a result that says it is a
-   stored copy, with a `retrieved_at` date older than today, does not count as
-   confirmation; the task checks the applicant system's public list or another
-   source.
+   Now a result that says it is a stored copy, with a `retrieved_at` date
+   older than today, does not count as confirmation; the task checks the
+   public API of the employer's job board (Ashby, Lever, Greenhouse) or
+   another source.
 2. **The cloud run had no repo-listing tool.** The portfolio round expected a
    connector tool to list the owner's repos and found none in the cloud
    session. Now it falls back to the public GitHub search API. That returns

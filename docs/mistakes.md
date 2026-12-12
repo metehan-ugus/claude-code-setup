@@ -25,8 +25,9 @@ suite ran there.
 before comparing, so the same fixtures match on every platform. The two
 end-to-end tests that depend on the stand-in `gh` answering are skipped on
 Windows, and the skip reason says why. The other end-to-end tests (no GitHub
-remote, malformed input) still run there. CI runs the suite on Windows, macOS
-and Linux, so the skipped tests are still covered on the other two.
+remote, malformed input) still run there. The always-on Mac runs the full
+suite, including the two skipped tests (56 of 56 pass). Once CI runs, it will
+cover Windows, macOS and Linux on every push.
 
 **Lesson.** "Must work on Windows and macOS" is only true if the tests run on
 both. A skipped test needs a written reason and another platform that runs it.
@@ -96,9 +97,9 @@ before it closed, and the task reported the posting as open.
 `retrieved_at` date was older than the day of the run.
 
 **Fix.** A result that says it is a stored copy with a `retrieved_at` date
-older than today no longer counts as confirmation. The task checks the
-employer's public applicant list or another source, and says so when it
-cannot confirm.
+older than today no longer counts as confirmation. The task checks the public
+API of the employer's job board (Ashby, Lever, Greenhouse) or another source,
+and says so when it cannot confirm.
 
 **Lesson.** Know where a tool's answer comes from. A cache is a fact about the
 past, not about today.
@@ -124,7 +125,8 @@ could not see.
 **What happened.** A query for the latest daily note sorted by date ascending
 and took the first result, which was the oldest note.
 
-**How it was noticed.** The summary built from it described an old day.
+**How it was noticed.** A status check reported that the tasks had not run
+since the start of the month, although they had run that same morning.
 
 **Fix.** Every "newest" query uses `orderBy: "-date"` with `limit: 1`, and the
 skills and task prompts say why next to the query.
