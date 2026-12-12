@@ -1,38 +1,156 @@
 # Mistakes log
 
-Things that went wrong while building this setup, and what changed because of
-them. Draft: entries are collected as they happen and edited in milestone 6.
+Things that went wrong, or nearly did, while building and running this setup.
+Each entry says what happened, how it was noticed, how it was fixed and what
+changed in the way the setup is built.
 
-## The GitHub guard read a heredoc body as commands
+The first three are about the GitHub guard and its tests. The last four come
+from the scheduled tasks and the architecture write-up; their fixes are in the
+[task templates](../scheduled-tasks/) and in
+[`architecture.md`](architecture.md#problems-found-while-running-it).
+
+## 1. The tests failed on Windows
+
+**What happened.** On Windows the test suite failed in two places. The unit tests use a fake set of repos keyed by paths such as
+`/work/priv`; the guard resolves paths with the platform's rules, so on Windows
+it looked for `D:\work\priv` and found no fake repo. The end-to-end tests put
+a stand-in `gh` on `PATH`: a Node script with a shebang and no file extension.
+Windows only runs files by name when the extension is in `PATHEXT`, so the
+hook could not call it.
+
+**How it was noticed.** `npm test` on the Windows laptop, the first time the
+suite ran there.
+
+**Fix.** The fake repo lookup now resolves both sides with `path.resolve`
+before comparing, so the same fixtures match on every platform. The two
+end-to-end tests that depend on the stand-in `gh` answering are skipped on
+Windows, and the skip reason says why. The other end-to-end tests (no GitHub
+remote, malformed input) still run there. CI runs the suite on Windows, macOS
+and Linux, so the skipped tests are still covered on the other two.
+
+**Lesson.** "Must work on Windows and macOS" is only true if the tests run on
+both. A skipped test needs a written reason and another platform that runs it.
+
+## 2. The guard read a heredoc body as commands
 
 **What happened.** Claude wrote a file with `cat > file <<'EOF' … EOF`. The
 body was ordinary text, but it mentioned `git push` and contained backticks.
 The guard split the whole command on newlines, so every line of the body was
-treated as a command of its own, and the backticks sent it to the
-pattern scanner. The user got a confirmation prompt for a command that changed
-nothing on GitHub.
+treated as a command, and the backticks sent it to the pattern scanner.
 
-**It happened again while fixing it.** The new tests for this bug contain the
-text `gh repo edit --visibility public` inside a heredoc. Appending them with
-`cat >> test.js <<'EOF'` was denied outright by the installed guard, which
-still had the bug. Claude did not look for a way around the guard; it stopped,
-explained that the denial was a false alarm caused by test text, and asked how
-to continue. The user approved writing the files with the editor tools instead
-of the shell.
+**How it was noticed.** First as a confirmation prompt for a command that
+changed nothing on GitHub. Then again while fixing it: the new tests contain
+the text `gh repo edit --visibility public` inside a heredoc, and appending
+them with `cat >> test.js <<'EOF'` was denied outright by the installed guard,
+which still had the bug. Claude did not look for a way around the denial. It
+stopped, explained that the denial was a false alarm caused by test text, and
+asked how to continue. The owner approved writing the files with the editor
+tools instead of the shell.
 
-**Fix.** The parser now reads heredocs the way a shell does: it removes the body
-from the command text and decides by who reads it.
+**Fix.** Tests first (6 of 49 failed before the change), then the parser. It
+now reads heredocs the way a shell does: it removes the body from the command
+text and decides by who reads it.
 
-- `cat` or `tee` (also when redirected to a file): the body is data and is not
+- `cat` or `tee`, also when redirected to a file: the body is data and is not
   analysed.
 - `bash`, `sh`, `zsh`, `pwsh`, `powershell`, including `cat <<EOF | bash`: the
   body is analysed as commands.
 - Any other program (`node`, `python`, …): the body is scanned with the
-  cautious patterns, as before.
-- In an unquoted heredoc, `$(...)` and backticks are still checked, because the
-  shell runs them before any program reads the body.
-
-Tests were written first and failed (6 of 49) before the fix.
+  cautious patterns and may still ask.
+- In an unquoted heredoc, `$(...)` and backticks are still checked, because
+  the shell runs them before any program reads the body.
 
 **Lesson.** A guard that raises false alarms trains people to click "yes".
-Parse the shell construct properly instead of widening the patterns.
+Parse the shell construct properly instead of widening the patterns. And an
+agent that hits a guard should report and ask, not route around it.
+
+## 3. The hook could lose `node` and `gh` on macOS
+
+**What happened.** On macOS, the desktop app can start hooks with a restricted
+`PATH` that does not include Homebrew's folders. A hook command that calls
+`node` by name might then not start at all, and inside the hook `gh` might not
+be found. A hook that fails to start is a non-blocking error in Claude Code:
+the tool call goes ahead and the guard is silently off. A missing `gh` is
+safer, because the guard fails closed and asks, but then it asks on every
+push.
+
+**How it was noticed.** While installing the hook on the Mac, before it caused
+a failure.
+
+**Fix.** The macOS install uses full paths for `node` and `gh` instead of
+relying on `PATH`. It was then tested with an empty environment
+(`env -i <full path to node> ~/.claude/hooks/github-guard.js < sample.json`),
+which is stricter than what the app provides.
+
+**Lesson.** A safety hook has to be tested in the environment that launches
+it, not in the developer's shell. Check the failure mode too: here "cannot
+start" meant "allow everything".
+
+## 4. A stale fetch showed a closed job posting as open
+
+**What happened.** The career radar checks whether tracked postings are still
+open. The web fetch tool returned an old stored copy of a posting page from
+before it closed, and the task reported the posting as open.
+
+**How it was noticed.** The posting was in fact closed; the stored copy's
+`retrieved_at` date was older than the day of the run.
+
+**Fix.** A result that says it is a stored copy with a `retrieved_at` date
+older than today no longer counts as confirmation. The task checks the
+employer's public applicant list or another source, and says so when it
+cannot confirm.
+
+**Lesson.** Know where a tool's answer comes from. A cache is a fact about the
+past, not about today.
+
+## 5. The cloud run had no repo-listing tool
+
+**What happened.** The portfolio round expected a connector tool to list the
+owner's repos. In the cloud session that tool was not available.
+
+**How it was noticed.** The task's run reported the missing tool instead of a
+repo list.
+
+**Fix.** The task falls back to the public GitHub search API. That only
+returns public repos, so the task updates only the repos it sees, never marks
+a missing one as private or deleted, and writes "private repos not scanned".
+
+**Lesson.** Cloud and local sessions do not have the same tools. Every prompt
+that depends on a tool needs a fallback, and the fallback must say what it
+could not see.
+
+## 6. "Newest record" returned the oldest
+
+**What happened.** A query for the latest daily note sorted by date ascending
+and took the first result, which was the oldest note.
+
+**How it was noticed.** The summary built from it described an old day.
+
+**Fix.** Every "newest" query uses `orderBy: "-date"` with `limit: 1`, and the
+skills and task prompts say why next to the query.
+
+**Lesson.** Write the sort direction out every time. A comment that explains
+an obvious-looking line is what stops the next edit from "simplifying" it back.
+
+## 7. The ownership rule was too simple
+
+**What happened.** The first version of the architecture doc said: "tasks
+never write to the owner's collections". The real system does not work that
+way. The morning brief marks a hub note as handled after acting on it, and
+the career radar corrects exam dates against the official calendar. Both
+write into records the owner owns.
+
+**How it was noticed.** While writing the architecture doc, by comparing the
+rule with what the task prompts actually do.
+
+**Fix.** Ownership is documented per field, not per collection. The owner's
+content (the text of a note, decisions, plans, logs) is never written by a
+task. In a record the task does not own, it may change only processing fields
+(`status`, `result`) and verified-fact fields (exam `date`, `until`,
+`certainty`, `note`, never for the owner's own targets). A status the owner
+decides goes to the message queue as a suggestion. See
+[Who writes what](architecture.md#who-writes-what).
+
+**Lesson.** A rule that the system already breaks is worse than no rule: it
+teaches readers to ignore the doc. Write the rule the system follows, at the
+level of detail where it is true.
