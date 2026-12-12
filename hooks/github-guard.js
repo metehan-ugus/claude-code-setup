@@ -312,6 +312,32 @@ function cwdSlugs(ctx, dir, withUpstream) {
   return slugs;
 }
 
+// Flags of `gh repo edit` that take the next word as their value (from `gh repo edit --help`).
+// Boolean flags take their value only as `--flag=false`, so they never consume a word.
+const GH_REPO_EDIT_VALUE_FLAGS = [
+  '--add-topic', '--default-branch', '-d', '--description', '-h', '--homepage',
+  '--remove-topic', '--squash-merge-commit-message', '--visibility',
+];
+
+// The first positional argument, skipping flags and the values of the given flags.
+function repoPositional(args, valueFlags) {
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j];
+    if (a === '--') return args[j + 1] || null;
+    if (valueFlags.includes(a)) { j++; continue; }
+    if (a.startsWith('-')) continue;
+    return a;
+  }
+  return null;
+}
+
+// gh accepts OWNER/REPO, HOST/OWNER/REPO or a URL; visibility is looked up as OWNER/REPO.
+function repoSlug(s) {
+  if (looksLikeUrl(s)) return githubSlug(s) || s;
+  const parts = s.split('/');
+  return parts.length === 3 ? `${parts[1]}/${parts[2]}` : s;
+}
+
 const GH_READ = {
   pr: ['list', 'view', 'status', 'checkout', 'diff', 'checks'],
   issue: ['list', 'view', 'status'],
@@ -327,8 +353,12 @@ function handleGh(words, cwd, ctx) {
     if (action === 'create') {
       return rest.includes('--public') ? [{ decision: 'deny', reason: DENY_PUBLIC }] : [];
     }
-    const target = rest[0] && !rest[0].startsWith('-') ? rest[0] : null;
-    const slugs = target ? [target] : cwdSlugs(ctx, cwd, false);
+    // `gh repo rename <new-name>`: the positional is the new name, the target is --repo/-R.
+    // edit, archive, unarchive and delete take the repository as their positional.
+    const target = action === 'rename'
+      ? flagValue(rest, ['--repo', '-R']) || null
+      : repoPositional(rest, action === 'edit' ? GH_REPO_EDIT_VALUE_FLAGS : []);
+    const slugs = target ? [repoSlug(target)] : cwdSlugs(ctx, cwd, false);
     if (action === 'edit') {
       const vis = flagValue(rest, ['--visibility']);
       if (vis && vis.toLowerCase() === 'public') return [{ decision: 'deny', reason: DENY_PUBLIC }];

@@ -170,6 +170,48 @@ test('asks before editing a public repo description', () => {
 test('allows editing a private repo description', () => {
   assert.equal(bash('gh repo edit you/priv --description "x"'), null);
 });
+test('finds the gh repo edit target after flags that take a value', () => {
+  // gh accepts flags before the repository argument; `x` is the description, not the repo.
+  assert.equal(bash('gh repo edit --description x you/pub', '/work/priv'), 'ask');
+  assert.equal(bash('gh repo edit -d x you/priv', '/work/pub'), null);
+  assert.equal(bash('gh repo edit --enable-wiki=false you/pub', '/work/priv'), 'ask');
+});
+test('reads a URL as the gh repo edit target', () => {
+  assert.equal(bash('gh repo edit https://github.com/you/priv --description x', '/work/pub'), null);
+  assert.equal(bash('gh repo edit https://github.com/you/pub --description x', '/work/priv'), 'ask');
+});
+
+// --- gh repo rename: the positional argument is the NEW name; the target is --repo or the current repo ---
+test('allows renaming a private repo named with --repo', () => {
+  assert.equal(bash('gh repo rename new-name --repo you/priv --yes', '/work/pub'), null);
+  assert.equal(bash('gh repo rename new-name -R you/priv', '/work/pub'), null);
+  assert.equal(bash('gh repo rename new-name --repo=you/priv', '/work/pub'), null);
+  assert.equal(bash('gh repo rename new-name -R github.com/you/priv', '/work/pub'), null);
+});
+test('asks before renaming a public repo named with --repo', () => {
+  assert.equal(bash('gh repo rename new-name --repo you/pub', '/work/priv'), 'ask');
+});
+test('renames the current repo when no --repo is given', () => {
+  assert.equal(bash('gh repo rename new-name', '/work/priv'), null);
+  assert.equal(bash('gh repo rename new-name', '/work/pub'), 'ask');
+});
+test('asks before a rename whose target visibility is unknown', () => {
+  assert.equal(bash('gh repo rename new-name --repo you/does-not-exist', '/work/priv'), 'ask');
+  assert.equal(bash('gh repo rename new-name', '/work/unknown'), 'ask');
+  assert.equal(bash('gh repo rename new-name', '/work/gitlab'), 'ask');
+});
+
+// --- gh repo archive/unarchive: the positional argument is the repository ---
+test('checks the repository argument of archive and unarchive', () => {
+  for (const action of ['archive', 'unarchive']) {
+    assert.equal(bash(`gh repo ${action} you/priv --yes`, '/work/pub'), null, action);
+    assert.equal(bash(`gh repo ${action} you/pub --yes`, '/work/priv'), 'ask', action);
+    assert.equal(bash(`gh repo ${action} --yes you/pub`, '/work/priv'), 'ask', action);
+    assert.equal(bash(`gh repo ${action} --yes`, '/work/priv'), null, action);
+    assert.equal(bash(`gh repo ${action}`, '/work/pub'), 'ask', action);
+    assert.equal(bash(`gh repo ${action} you/does-not-exist`, '/work/priv'), 'ask', action);
+  }
+});
 test('asks for gh api writes, allows reads', () => {
   assert.equal(bash('gh api repos/upstream-org/project/issues/1/comments -f body=hi'), 'ask');
   assert.equal(bash('gh api repos/upstream-org/project/issues/1'), null);
