@@ -11,8 +11,9 @@ renamed and stays private.
 (`gh api user --jq .id`). Run everything from a shell where the
 [GitHub guard](../README.md#github-guard) is active: it lets a push to a
 private repo through, asks before a push to a public repo or one whose
-visibility it cannot check, asks before the repo rename, and denies the
-visibility change, which the owner makes by hand.
+visibility it cannot check, lets the rename of the private working repo
+through (it checks the repo given with `--repo`, not the new name), and
+denies the visibility change, which the owner makes by hand.
 
 ## Part A: content and checks (done)
 

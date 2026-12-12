@@ -65,7 +65,7 @@ JSON on stdin; the hook answers with `deny`, `ask`, or nothing.
 | Decision | When |
 |---|---|
 | **deny** | Making a repo public: `gh repo edit --visibility public`, `gh repo create --public`, or the same through `gh api`, `curl` or a GitHub MCP tool. Only the repository owner does this. |
-| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release` writes when origin or upstream is public, gists, forks, repo deletes and renames, `gh api` and `curl` writes to the GitHub API, GraphQL mutations, GitHub MCP write tools. |
+| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release` writes when origin or upstream is public, gists, forks, repo deletes, renames, archives and settings edits of a public repo (or one whose visibility cannot be checked; a rename targets the repo given with `--repo`, or the current one), `gh api` and `curl` writes to the GitHub API, GraphQL mutations, GitHub MCP write tools. |
 | nothing | Reads, private repos, non-GitHub remotes, everything else. |
 
 How it works:
