@@ -29,6 +29,7 @@ architecture overview, and a log of mistakes caught while building the system.
 
 ## Layout (planned; folders are created when content arrives)
 ```
+.github/          CI workflow (tests and lint on three OSes)
 hooks/            GitHub guard hook + tests
 scripts/          repo tooling (lint)
 claude-md/        example user, workspace-root and project CLAUDE.md layers
@@ -57,3 +58,7 @@ docs/             architecture, mistakes log, publishing checklist
 - No personal or client data: grep for known names/paths before every commit.
 - README and ROADMAP reflect the change; the matching ROADMAP box is ticked.
 - Small, meaningful commits.
+
+## Local context
+Private notes for this machine (tracking ids, where the live sources are) live
+in `CLAUDE.local.md` at the repo root. It is git-ignored and never committed.

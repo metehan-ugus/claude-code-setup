@@ -30,3 +30,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Claude Code personal project notes (loaded locally, never committed)
+CLAUDE.local.md
