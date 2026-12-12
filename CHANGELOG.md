@@ -23,6 +23,6 @@ All notable changes to this project are recorded here. The format follows
 - Mistakes log with seven entries.
 - Lint script without dependencies (`node --check`, JSON parse,
   `.editorconfig` rules).
-- CI on Ubuntu, Windows and macOS with Node 18 and 22.
+- CI workflow for Ubuntu, Windows and macOS with Node 18 and 22.
 - MIT license.
 - Publishing checklist (`docs/publishing.md`).

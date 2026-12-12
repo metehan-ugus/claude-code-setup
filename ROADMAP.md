@@ -52,10 +52,11 @@ See [`docs/publishing.md`](docs/publishing.md).
 ### 6a. Content and checks
 - [x] `docs/mistakes.md`: what broke while building this and how it was fixed
 - [x] Choose and add a license (MIT) and `CHANGELOG.md`
-- [x] CI: tests and lint on Ubuntu, Windows and macOS, Node 18 and 22
+- [x] CI workflow: tests and lint on Ubuntu, Windows and macOS, Node 18 and
+  22 (checked with `actionlint`; first run pending)
 - [x] Remove the "Private context" section from CLAUDE.md (moved to the
   git-ignored `CLAUDE.local.md`)
-- [x] README: CI badge, quick start, license section
+- [x] README: quick start, license section (CI badge after the first green run)
 - [x] gitleaks scan of full git history and working tree, findings resolved
 - [x] Grep for personal names, client names, hostnames, user paths, UUIDs
 - [x] Publishing checklist in `docs/publishing.md`
@@ -67,6 +68,7 @@ See [`docs/publishing.md`](docs/publishing.md).
   original name from the clean copy
 - [ ] Check the new repo (CI, README, license, commit e-mail) and tag `v0.1.0`
 - [ ] Owner decides on visibility and flips it
+- [ ] First green CI run on all six jobs; CI badge back in the README
 
 ## 7. Sub-agent example (optional)
 Not required for applications; revisit after milestones 1–6 are done.
