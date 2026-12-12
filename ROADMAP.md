@@ -5,7 +5,7 @@ Acceptance: repo exists (private), README explains what this is and how to read
 it, CLAUDE.md states the generalization rules.
 - [x] .gitignore, .gitattributes, CLAUDE.md, ROADMAP.md, README skeleton
 - [x] README: "Principles" section (why each piece exists, what it guards against)
-- [ ] Decide license (deferred to milestone 6 if unsure)
+- [x] Decide license (MIT, added in milestone 6)
 
 ## 2. GitHub guard with tests
 Acceptance: `hooks/github-guard.js` runs on Node 18+ with no dependencies;
@@ -43,19 +43,30 @@ one architecture diagram shows how the pieces fit.
 - [x] Architecture diagram (Mermaid or SVG) and short explanation
 - [x] Note on the two-machine split (heavy work vs. always-on)
 
-## 6. Mistakes log, secret scan, publishing checklist
+## 6. Mistakes log, secret scan, publishing
 Acceptance: gitleaks scan of the full history is clean; checklist is complete;
-owner decides on visibility.
-- [ ] `docs/mistakes.md`: what broke while building this and how it was fixed
-- [ ] gitleaks scan of full git history, findings resolved
-- [ ] Grep for personal names, client names, hostnames, user paths
-- [ ] Remove the "Private context" section from CLAUDE.md
-- [ ] Choose and add a license
-- [ ] Go public by opening a new public repo with clean content instead of making
-  this repo public (old commits and branch refs may stay reachable on GitHub);
-  owner decides
-- [ ] Decide whether commits use the GitHub noreply e-mail as author (owner decides)
-- [ ] Publishing checklist in `docs/` completed; owner flips visibility
+owner decides on visibility. Split in two: 6a prepares content in this repo,
+6b moves it to a fresh repo with a clean history.
+See [`docs/publishing.md`](docs/publishing.md).
+
+### 6a. Content and checks
+- [x] `docs/mistakes.md`: what broke while building this and how it was fixed
+- [x] Choose and add a license (MIT) and `CHANGELOG.md`
+- [x] CI: tests and lint on Ubuntu, Windows and macOS, Node 18 and 22
+- [x] Remove the "Private context" section from CLAUDE.md (moved to the
+  git-ignored `CLAUDE.local.md`)
+- [x] README: CI badge, quick start, license section
+- [x] gitleaks scan of full git history and working tree, findings resolved
+- [x] Grep for personal names, client names, hostnames, user paths, UUIDs
+- [x] Publishing checklist in `docs/publishing.md`
+
+### 6b. Clean repo and release
+- [ ] Release prep: CHANGELOG `0.1.0` with date
+- [ ] Clean copy with one commit, authored with the GitHub noreply e-mail
+- [ ] Rename this repo (stays private) and create a new private repo with the
+  original name from the clean copy
+- [ ] Check the new repo (CI, README, license, commit e-mail) and tag `v0.1.0`
+- [ ] Owner decides on visibility and flips it
 
 ## 7. Sub-agent example (optional)
 Not required for applications; revisit after milestones 1–6 are done.
