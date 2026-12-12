@@ -1,7 +1,5 @@
 # claude-code-setup
 
-[![test](https://github.com/metehan-ugus/claude-code-setup/actions/workflows/test.yml/badge.svg)](https://github.com/metehan-ugus/claude-code-setup/actions/workflows/test.yml)
-
 A working Claude Code setup, cleaned up so others can read it and borrow what
 fits. It is not an installer and not a blank template: every file here comes
 from a setup that is used daily, with personal details replaced by placeholders.
@@ -139,8 +137,9 @@ end-to-end tests run the hook script the way Claude Code does, against real
 local git repos. Two end-to-end tests rely on a stand-in `gh` script and are
 skipped on Windows, where a script without an extension cannot be run by name.
 
-CI runs both commands on Ubuntu, Windows and macOS with Node 18 and 22
-([workflow](.github/workflows/test.yml)).
+A [CI workflow](.github/workflows/test.yml) is set up to run both commands on
+Ubuntu, Windows and macOS with Node 18 and 22. It has not had its first run
+yet; until then the full suite runs locally on Windows and macOS.
 
 ## License
 
