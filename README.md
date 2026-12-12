@@ -12,7 +12,7 @@ from a setup that is used daily, with personal details replaced by placeholders.
 | Part | What it is | Status |
 |---|---|---|
 | [GitHub guard](#github-guard) | A PreToolUse hook that stops risky GitHub actions (public pushes, visibility changes, …) until a human confirms, with tests | Done |
-| Layered CLAUDE.md | A root file shared by all projects plus per-project files | TODO |
+| [Layered CLAUDE.md](claude-md/) | Example user, workspace-root and project files, and how Claude Code combines them | Done |
 | Custom commands | Skills for project setup, audits and daily routines | TODO |
 | Scheduled tasks | Templates for recurring jobs | TODO |
 | Architecture | How the pieces fit together across two machines | TODO |
@@ -39,8 +39,11 @@ Each piece exists because something went wrong, or nearly did, without it.
 5. **Every rule has a test.** The guard parses shell commands, which is easy to
    get subtly wrong. Each behaviour is pinned by a test that runs on Windows and
    macOS.
-6. **Instructions are layered.** Shared rules sit in one root file; each project
-   adds only what is specific to it. **TODO** (milestone 3).
+6. **Instructions are layered.** Personal preferences, rules shared by all
+   projects and project facts each live in their own CLAUDE.md. Claude Code
+   concatenates the layers instead of letting one override another, so a
+   lower layer adds and never contradicts. Procedures go into skills, which
+   load only when used. See [`claude-md/`](claude-md/).
 7. **Mistakes are written down.** When the setup misbehaves, the fix and the
    reason go into a log, so the same mistake is not made twice. **TODO**
    (milestone 6).

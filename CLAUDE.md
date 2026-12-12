@@ -31,7 +31,7 @@ architecture overview, and a log of mistakes caught while building the system.
 ```
 hooks/            GitHub guard hook + tests
 scripts/          repo tooling (lint)
-claude-md/        example root and project CLAUDE.md layers
+claude-md/        example user, workspace-root and project CLAUDE.md layers
 skills/           generalized custom commands
 scheduled-tasks/  scheduled-task templates
 docs/             architecture, mistakes log, publishing checklist

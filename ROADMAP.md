@@ -23,9 +23,10 @@ Acceptance: `hooks/github-guard.js` runs on Node 18+ with no dependencies;
 ## 3. Layered CLAUDE.md
 Acceptance: a root example and at least one project example that show how the
 layers combine; no personal or client data.
-- [ ] Generalized root CLAUDE.md
-- [ ] Generalized project CLAUDE.md
-- [ ] Short doc on how the layers are loaded and when to use each
+- [x] Generalized root CLAUDE.md
+- [x] Generalized project CLAUDE.md
+- [x] Generalized user CLAUDE.md (`~/.claude/CLAUDE.md`)
+- [x] Short doc on how the layers are loaded and when to use each
 
 ## 4. Custom commands (skills)
 Acceptance: each skill is generalized, has a one-paragraph explanation and
