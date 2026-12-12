@@ -1,0 +1,13 @@
+{
+  "name": "claude-code-setup",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A working Claude Code setup, cleaned up for others to read and adapt.",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test",
+    "lint": "node scripts/lint.js"
+  }
+}

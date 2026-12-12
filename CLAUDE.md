@@ -20,13 +20,17 @@ architecture overview, and a log of mistakes caught while building the system.
 
 ## Commands
 - Install: none (no dependencies)
-- Test: not yet — arrives with milestone 2 (expected: `node --test`)
-- Lint / format: not yet — decide in milestone 2
+- Test: `npm test` (runs `node --test`; finds `hooks/test/*.test.js`)
+- Lint / format: `npm run lint` (`scripts/lint.js`, no dependencies): every
+  `.js` passes `node --check`, every `.json` parses, and text files follow
+  `.editorconfig` (LF, final newline, spaces, no trailing whitespace outside
+  Markdown). No auto-formatter; fix by hand.
 - Build: none
 
 ## Layout (planned; folders are created when content arrives)
 ```
 hooks/            GitHub guard hook + tests
+scripts/          repo tooling (lint)
 claude-md/        example root and project CLAUDE.md layers
 skills/           generalized custom commands
 scheduled-tasks/  scheduled-task templates
