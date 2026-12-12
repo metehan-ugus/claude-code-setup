@@ -6,6 +6,38 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-13
+
+### Security
+
+- GitHub guard: `gh repo create --public=true` was not denied, nor `=1`,
+  `=t`, `=T`, `=TRUE` or `=True`. `--public` is now read as a boolean flag the
+  way gh reads it, last value wins; a value gh rejects counts as true.
+- GitHub guard: other spellings of flags the guard keys on slipped through:
+  `gh api --input=<file>` (read as a GET), `Invoke-RestMethod -Method:Delete`,
+  `-Meth Delete` and `-CustomMethod` (read as a GET), `bash -lc "..."` (inner
+  command not analysed), `pwsh -EncodedCommand`, `-co` and `-cwa`, and
+  Windows PowerShell's bare `powershell <command>` (not analysed). All are
+  now read as the program reads them, including PowerShell's `/` prefix
+  (`pwsh /c`, `/Command`, `/EncodedCommand`).
+- GitHub guard: `gh repo edit --visibility` with anything but `private` or
+  `internal` (a variable, a substitution, brace expansion, a PowerShell
+  expression) asks, since it could become `public`.
+- GitHub guard: `Invoke-Expression` / `iex` is scanned like `eval`.
+
+### Fixed
+
+- GitHub guard: a commit message that only mentions a risky command no
+  longer asks or denies. A heredoc given to `git commit -F -` or
+  `git tag -F -` is the message, when it reaches git directly and git's
+  output is neither piped on nor written to a file; an unquoted one still has its substitutions
+  checked. Elsewhere only what the shell runs is scanned: in Bash, single
+  quotes and `$'...'` are literal, while `$(...)`, backticks, `<(...)` and
+  `>(...)` run, also inside double quotes; in PowerShell, single quotes and
+  `@'...'@` are literal, `$(...)` runs inside double quotes and `@"..."@`, and
+  the backtick is an escape. When the parse is unsure (an unterminated quote
+  or substitution) the whole command is scanned, as before.
+
 ## [0.1.1] - 2026-12-13
 
 ### Fixed
