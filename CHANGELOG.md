@@ -6,6 +6,26 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- GitHub guard: `gh repo rename <new-name>` is checked against the repository
+  it renames (`--repo`/`-R`, or the current one), not against the new name.
+  Before, the visibility lookup always failed and every rename asked.
+- GitHub guard: `gh repo edit`, `archive` and `unarchive` find the repository
+  argument after flags and flag values (`gh repo edit -d x <owner>/<repo>`);
+  before, such a command was checked against the current repo instead.
+  URLs and `HOST/OWNER/REPO` are accepted.
+
+### Security
+
+- GitHub guard: a repeated flag is read the way gh reads it, the last value
+  wins. In 0.1.0 the guard read the first one, so
+  `gh repo edit <private-repo> --visibility private --visibility public` was
+  not denied (gh makes the repo public), and `-R <private> -R <public>` was
+  checked against the wrong repo. `-R=OWNER/REPO` is now read without the `=`.
+
 ## [0.1.0] - 2026-12-12
 
 First public release. The history was copied from a private working repo and
