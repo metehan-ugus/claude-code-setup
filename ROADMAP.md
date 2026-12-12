@@ -49,8 +49,9 @@ owner decides on visibility.
 - [ ] Grep for personal names, client names, hostnames, user paths
 - [ ] Remove the "Private context" section from CLAUDE.md
 - [ ] Choose and add a license
-- [ ] Squash the git history into one clean commit before going public, because
-  the "Private context" section stays in older commits (owner decides)
+- [ ] Go public by opening a new public repo with clean content instead of making
+  this repo public (old commits and branch refs may stay reachable on GitHub);
+  owner decides
 - [ ] Decide whether commits use the GitHub noreply e-mail as author (owner decides)
 - [ ] Publishing checklist in `docs/` completed; owner flips visibility
 
