@@ -47,3 +47,11 @@ owner decides on visibility.
 - [ ] Remove the "Private context" section from CLAUDE.md
 - [ ] Choose and add a license
 - [ ] Publishing checklist in `docs/` completed; owner flips visibility
+
+## 7. Sub-agent example (optional)
+Not required for applications; revisit after milestones 1–6 are done.
+Acceptance: one generalized sub-agent with a short explanation of when to use
+it and what it must not do.
+- [ ] Pick one: independent verifier or code-review agent
+- [ ] Generalize it (no private tools, ids or paths)
+- [ ] README entry and a note on how it fits the architecture
