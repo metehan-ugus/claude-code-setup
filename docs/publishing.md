@@ -15,8 +15,9 @@ makes by hand.
 
 - [x] Mistakes log complete ([`mistakes.md`](mistakes.md))
 - [x] MIT license, `CHANGELOG.md` with an Unreleased section
-- [x] CI on Ubuntu, Windows and macOS, Node 18 and 22, actions pinned to SHAs,
-  `permissions: contents: read`
+- [ ] CI on Ubuntu, Windows and macOS, Node 18 and 22, actions pinned to SHAs,
+  `permissions: contents: read`: the workflow is added and passes
+  `actionlint`, but it has not run yet
 - [x] Private context moved from `CLAUDE.md` to the git-ignored
   `CLAUDE.local.md`
 - [x] README: CI badge, quick start, license section
@@ -92,6 +93,11 @@ makes by hand.
 
 - [ ] The owner decides whether and when the new repo becomes public, and
   flips it in the repo settings. No script or assistant does this step.
-- [ ] After the flip: open the repo logged out, check that the CI badge shows
-  and that nothing private is visible
+- [ ] After the flip: open the repo logged out and check that nothing private
+  is visible
+
+### 8. After publishing
+
+- [ ] CI has passed at least once on all six jobs, and the CI badge is added
+  back to the README
 - [ ] Future work happens in the new repo; the archive stays private
