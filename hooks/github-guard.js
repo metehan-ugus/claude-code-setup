@@ -287,6 +287,19 @@ function handleGit(words, cwd, ctx) {
   return r ? [r] : [];
 }
 
+// A boolean flag as gh (pflag) reads it: true, false, or null when absent. The last
+// occurrence wins. pflag accepts 1/t/T/true/TRUE/True and 0/f/F/false/FALSE/False;
+// any other value makes gh fail, and the guard counts it as true to stay on the safe side.
+const PFLAG_FALSE = new Set(['0', 'f', 'F', 'false', 'FALSE', 'False']);
+function boolFlag(args, name) {
+  let value = null;
+  for (const a of args) {
+    if (a === name) value = true;
+    else if (a.startsWith(name + '=')) value = !PFLAG_FALSE.has(a.slice(name.length + 1));
+  }
+  return value;
+}
+
 // The value of a flag as gh reads it: the last occurrence wins, and both
 // `--flag=v` and the short forms `-Rv` / `-R=v` are accepted.
 function flagValue(args, names) {
@@ -357,7 +370,7 @@ function handleGh(words, cwd, ctx) {
   const rest = args.slice(2);
   if (group === 'repo') {
     if (action === 'create') {
-      return rest.includes('--public') ? [{ decision: 'deny', reason: DENY_PUBLIC }] : [];
+      return boolFlag(rest, '--public') ? [{ decision: 'deny', reason: DENY_PUBLIC }] : [];
     }
     // `gh repo rename <new-name>`: the positional is the new name, the target is --repo/-R.
     // edit, archive, unarchive and delete take the repository as their positional.
@@ -368,6 +381,8 @@ function handleGh(words, cwd, ctx) {
     if (action === 'edit') {
       const vis = flagValue(rest, ['--visibility']);
       if (vis && vis.toLowerCase() === 'public') return [{ decision: 'deny', reason: DENY_PUBLIC }];
+      // A variable or substitution could expand to "public".
+      if (vis && /[$`]/.test(vis)) return [{ decision: 'ask', reason: `gh repo edit: the visibility value ${vis} is not a literal` }];
       if (!slugs.length) return [{ decision: 'ask', reason: 'gh repo edit: could not determine the target repository' }];
       return slugs.map((s) => checkSlug(ctx, s, 'gh repo edit')).filter(Boolean);
     }
@@ -403,12 +418,13 @@ function handleApi(a) {
   for (let j = 0; j < a.length; j++) {
     const w = a[j];
     if (w === '-X' || w === '--method') { method = a[++j]; continue; }
-    if (/^-X./.test(w)) { method = w.slice(2); continue; }
+    if (/^-X./.test(w)) { method = w.slice(2).replace(/^=/, ''); continue; }
     if (w.startsWith('--method=')) { method = w.slice(9); continue; }
     if (['-f', '-F', '--field', '--raw-field'].includes(w)) { hasFields = true; fieldValues.push(a[++j] || ''); continue; }
-    if (/^-[fF]./.test(w)) { hasFields = true; fieldValues.push(w.slice(2)); continue; }
+    if (/^-[fF]./.test(w)) { hasFields = true; fieldValues.push(w.slice(2).replace(/^=/, '')); continue; }
     if (/^--(raw-)?field=/.test(w)) { hasFields = true; fieldValues.push(w.split('=').slice(1).join('=')); continue; }
     if (w === '--input') { hasFields = true; j++; continue; }
+    if (w.startsWith('--input=')) { hasFields = true; continue; }
     if (['-H', '--header', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview', '--hostname'].includes(w)) { j++; continue; }
     if (w.startsWith('-')) continue;
     if (!endpoint) endpoint = w;
@@ -427,14 +443,26 @@ function handleApi(a) {
   return [{ decision: 'ask', reason: `gh api ${m} ${endpoint || ''}`.trim() + ': writes to GitHub' }];
 }
 
+const PS_WEB = new Set(['invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm']);
+
 function handleHttp(words) {
   const joined = words.join(' ');
   if (!/(api|uploads)\.github\.com/i.test(joined)) return [];
+  const psCmdlet = PS_WEB.has(baseName(words[0]));
   let method = null;
   let data = false;
   for (let j = 1; j < words.length; j++) {
     const w = words[j];
-    if (w === '-X' || w === '--request' || /^-method$/i.test(w)) { method = words[++j]; continue; }
+    if (psCmdlet) {
+      // PowerShell: any unambiguous prefix (-Meth), and -Param:value.
+      const p = /^-([A-Za-z]+)(?::(.*))?$/.exec(w);
+      if (p && p[1].length >= 2 && 'method'.startsWith(p[1].toLowerCase())) {
+        method = p[2] !== undefined ? p[2] : words[++j];
+        continue;
+      }
+      if (p && p[1].length >= 2 && ['body', 'infile'].some((n) => n.startsWith(p[1].toLowerCase()))) { data = true; continue; }
+    }
+    if (w === '-X' || w === '--request') { method = words[++j]; continue; }
     if (/^-X./.test(w)) { method = w.slice(2); continue; }
     if (/^--(request|method)=/i.test(w)) { method = w.split('=')[1]; continue; }
     if (/^(-d|--data.*|--json|-F|--form.*|-T|--upload-file|--post-data.*|--body-data.*|-body)$/i.test(w) || /^--(data|json|form|post-data|body-data)/i.test(w)) data = true;
@@ -490,6 +518,35 @@ function analyzeHeredocs(segs, k, dir, ctx, depth) {
   return results;
 }
 
+// PowerShell's eval.
+const EXPRESSION_RUNNERS = new Set(['iex', 'invoke-expression']);
+
+// Flags that hand a shell a command string. sh-family shells accept -c inside a cluster
+// (bash -lc). PowerShell accepts any unambiguous prefix of a parameter name.
+const SH_COMMAND = /^-[A-Za-z]*c[A-Za-z]*$/;
+const PS_COMMAND = /^-(c|com|comm|comma|comman|command)$/i;
+const PS_ENCODED = /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i;
+const CMD_COMMAND = /^\/[ck]$/i;
+
+// Analyse the command a shell is given with -c, -Command, /c or -EncodedCommand.
+// Returns null when the shell gets no command string (e.g. it reads a script or stdin).
+function shellInner(name, words, dir, ctx, depth) {
+  const ps = name === 'pwsh' || name === 'powershell';
+  for (let k = 1; k < words.length - 1; k++) {
+    const w = words[k];
+    if (ps && PS_ENCODED.test(w)) {
+      const b64 = words[k + 1];
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64) || b64.length % 4) {
+        return [{ decision: 'ask', reason: `${name} -EncodedCommand: the command could not be decoded` }];
+      }
+      return analyzeCommand(Buffer.from(b64, 'base64').toString('utf16le'), dir, ctx, true, depth + 1);
+    }
+    const isCommand = ps ? PS_COMMAND.test(w) : name === 'cmd' ? CMD_COMMAND.test(w) : SH_COMMAND.test(w);
+    if (isCommand) return analyzeCommand(words.slice(k + 1).join(' '), dir, ctx, ps, depth + 1);
+  }
+  return null;
+}
+
 function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   const results = [];
   let dir = cwd;
@@ -509,14 +566,10 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
     else if (name === 'gh') results.push(...handleGh(words, dir, ctx));
     else if (HTTP.has(name)) results.push(...handleHttp(words));
     else if (SHELLS.has(name) && depth < 3) {
-      const k = words.findIndex((w, idx) => idx > 0 && /^(-c|-command|\/c|\/k)$/i.test(w));
-      if (k > 0 && words[k + 1] !== undefined) {
-        const inner = words.slice(k + 1).join(' ');
-        results.push(...analyzeCommand(inner, dir, ctx, /^(pwsh|powershell)$/.test(name), depth + 1));
-        continue;
-      }
+      const inner = shellInner(name, words, dir, ctx, depth);
+      if (inner) { results.push(...inner); continue; }
     }
-    if (/\$\(|`/.test(seg) || name === 'eval') results.push(...scanText(seg));
+    if (/\$\(|`/.test(seg) || name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
   }
   return results;
 }

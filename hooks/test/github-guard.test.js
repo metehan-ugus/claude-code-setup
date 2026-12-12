@@ -320,3 +320,52 @@ test('heredoc given to another program stays cautious', () => {
 test('a here-string is not mistaken for a heredoc', () => {
   assert.equal(bash('cat <<< "hello" && git push origin main', '/work/pub'), 'ask');
 });
+
+function pwsh(command, cwd = '/work/priv', run = fakeRun()) {
+  return decide({ tool_name: 'PowerShell', tool_input: { command }, cwd }, { run, home: '/home/user' }).decision;
+}
+
+// --- Flags written as --flag=value, PowerShell's -Param:value, short clusters ---
+test('denies gh repo create --public=<true> in every form pflag accepts', () => {
+  for (const v of ['true', '1', 't', 'T', 'TRUE', 'True']) {
+    assert.equal(bash(`gh repo create demo --public=${v}`), 'deny', v);
+  }
+  // An invalid value makes gh fail; the guard stays on the safe side.
+  assert.equal(bash('gh repo create demo --public=yes'), 'deny');
+  assert.equal(bash('gh repo create demo --public=$PUB'), 'deny');
+});
+test('reads gh repo create --public the way gh does: last value wins', () => {
+  assert.equal(bash('gh repo create demo --public=false --private'), null);
+  assert.equal(bash('gh repo create demo --public --public=false --private'), null);
+  assert.equal(bash('gh repo create demo --public=false --public'), 'deny');
+});
+test('asks when the visibility value is not a literal', () => {
+  assert.equal(bash('gh repo edit --visibility $V', '/work/priv'), 'ask');
+  assert.equal(bash('gh repo edit you/priv --visibility="$V"', '/work/priv'), 'ask');
+  assert.equal(pwsh('gh repo edit --visibility $v', '/work/priv'), 'ask');
+});
+test('treats gh api --input=<file> as a write', () => {
+  assert.equal(bash('gh api repos/you/priv --input=body.json'), 'ask');
+  assert.equal(bash('gh api repos/you/priv -X=GET'), null);
+});
+test('reads PowerShell -Method:<value> and abbreviated -Method', () => {
+  assert.equal(pwsh('Invoke-RestMethod -Method:Delete -Uri https://api.github.com/repos/you/pub'), 'ask');
+  assert.equal(pwsh('irm -Meth Delete https://api.github.com/repos/you/pub'), 'ask');
+  assert.equal(pwsh('irm https://api.github.com/repos/you/pub -Method:Get'), null);
+  assert.equal(pwsh('irm https://api.github.com/repos/you/pub'), null);
+});
+test('looks inside sh -c when -c is part of a flag cluster', () => {
+  assert.equal(bash('bash -lc "git push origin main"', '/work/pub'), 'ask');
+  assert.equal(bash("sh -ec 'cd /work/pub && git push'", '/work/priv'), 'ask');
+  assert.equal(bash('bash -lc "git push origin main"', '/work/priv'), null);
+});
+test('looks inside pwsh -EncodedCommand and abbreviated -Command', () => {
+  const enc = (s) => Buffer.from(s, 'utf16le').toString('base64');
+  for (const flag of ['-EncodedCommand', '-enc', '-ec', '-e']) {
+    assert.equal(bash(`pwsh -NoProfile ${flag} ${enc('git push origin main')}`, '/work/pub'), 'ask', flag);
+  }
+  assert.equal(bash(`powershell -enc ${enc('gh repo edit --visibility public')}`, '/work/priv'), 'deny');
+  assert.equal(bash(`pwsh -enc ${enc('git status')}`, '/work/pub'), null);
+  assert.equal(bash('pwsh -enc not-base64!', '/work/priv'), 'ask');
+  assert.equal(bash('pwsh -Comm "git push origin main"', '/work/pub'), 'ask');
+});
