@@ -76,6 +76,15 @@ See [`docs/publishing.md`](docs/publishing.md).
 - [ ] Owner decides on visibility and flips it
 - [ ] First green CI run on all six jobs; CI badge back in the README
 
+## Next: guard false alarms
+Acceptance: a commit message that only mentions a risky command no longer
+asks or denies, and every case below has a test.
+- [ ] Treat a quoted heredoc given to `git commit -F -` (or `-F` with a file)
+  as data, like `cat` ([mistake 9](docs/mistakes.md#9-the-guard-read-a-commit-message-as-a-command))
+- [ ] Keep analysing what the shell runs inside a message: `$(...)` and
+  backticks in a double-quoted `-m "..."` or an unquoted heredoc
+- [ ] Single-quoted `-m '...'` is data
+
 ## 7. Sub-agent example (optional)
 Not required for applications; revisit after milestones 1–6 are done.
 Acceptance: one generalized sub-agent with a short explanation of when to use

@@ -4,9 +4,9 @@ Things that went wrong, or nearly did, while building and running this setup.
 Each entry says what happened, how it was noticed, how it was fixed and what
 changed in the way the setup is built.
 
-The first three are about the GitHub guard and its tests. The last four come
-from the scheduled tasks and the architecture write-up; their fixes are in the
-[task templates](../scheduled-tasks/) and in
+Entries 1–3 and 8–9 are about the GitHub guard and its tests. Entries 4–7
+come from the scheduled tasks and the architecture write-up; their fixes are
+in the [task templates](../scheduled-tasks/) and in
 [`architecture.md`](architecture.md#problems-found-while-running-it).
 
 ## 1. The tests failed on Windows
@@ -156,3 +156,54 @@ decides goes to the message queue as a suggestion. See
 **Lesson.** A rule that the system already breaks is worse than no rule: it
 teaches readers to ignore the doc. Write the rule the system follows, at the
 level of detail where it is true.
+
+## 8. The guard read the first value of a repeated flag
+
+**What happened.** The guard looked up a flag such as `--visibility` or
+`--repo` by taking its first occurrence. gh, like most CLIs built on the same
+flag library, takes the last one. So
+`gh repo edit <private-repo> --visibility private --visibility public` was
+neither denied nor asked about: the guard saw `private`, the repo was private,
+and gh would have made it public. `-R <private> -R <public>` was checked
+against the private repo while gh acted on the public one. The hole was in
+0.1.0.
+
+**How it was noticed.** During the 0.1.1 fix for `gh repo rename`, a reviewer
+sub-agent read the diff before the merge. It was told the failure mode that
+matters (a change to a public repo getting through without a question) and
+had the flag lists from `gh --help`. It traced the repeated-flag case by hand
+and reported it with an example command. The tests did not cover it, because
+whoever writes a flag parser tends to test each flag once.
+
+**Fix.** Tests first (3 failed), then the flag reader: the last occurrence
+wins, and `-R=OWNER/REPO` is read without the `=`. Released in 0.1.1 under
+Security.
+
+**Lesson.** Parse arguments the way the target program parses them, not the
+way they usually look. An independent reviewer that is given the dangerous
+outcome, not the author's reasoning, finds cases the author's tests skip.
+
+## 9. The guard read a commit message as a command
+
+**What happened.** While committing the fix in entry 8, Claude passed the
+commit message to `git commit -F -` through a heredoc. The message quoted the
+command from entry 8, including `--visibility public`. The guard treats a
+heredoc read by a program other than `cat`, `tee` or a shell with its
+cautious patterns, matched the text, and denied the whole command. Nothing
+ran.
+
+**How it was noticed.** The installed guard denied the command. Claude did not
+retry another way. It stopped, explained that the denial was a false alarm
+caused by message text, and asked. The owner approved writing the messages to
+a file with the editor tool and committing with `git commit -F <file>`: the
+commit is local and no shell runs the file's text.
+
+**Fix.** Not in 0.1.1; it is on the [roadmap](../ROADMAP.md). The fix must
+tell data from code. A quoted heredoc given to `git commit -F -` is data. A
+double-quoted `-m "..."` is not entirely data: `$(...)` and backticks inside
+it run in the shell before git sees the message, so they must still be
+analysed.
+
+**Lesson.** A guard that scans text will sooner or later meet text about
+itself. When it blocks, the right move is the same as for a real block: stop
+and ask, and record the false alarm as work.

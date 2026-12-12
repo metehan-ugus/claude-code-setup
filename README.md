@@ -19,7 +19,7 @@ from a setup that is used daily, with personal details replaced by placeholders.
 | [Custom commands](skills/) | Three skills: a read-only daily brief, a portfolio workshop, and project setup and audits at the projects root | Done |
 | [Scheduled tasks](scheduled-tasks/) | Four daily task prompts (career radar, content radar, morning brief, evening wrap-up) that hand work to each other through page databases | Done |
 | [Architecture](docs/architecture.md) | How the tasks, pages, skills and hooks fit together across two machines, with diagrams | Done |
-| [Mistakes log](docs/mistakes.md) | Seven things that went wrong while building and running this, how each was noticed and fixed | Done |
+| [Mistakes log](docs/mistakes.md) | Nine things that went wrong while building and running this, how each was noticed and fixed | Done |
 
 ## Principles
 
