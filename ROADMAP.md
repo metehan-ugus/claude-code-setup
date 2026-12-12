@@ -31,9 +31,9 @@ layers combine; no personal or client data.
 ## 4. Custom commands (skills)
 Acceptance: each skill is generalized, has a one-paragraph explanation and
 works without the author's private tools.
-- [ ] Pick which skills to include
-- [ ] Generalize each one (placeholders for ids, paths, accounts)
-- [ ] Index of skills in README
+- [x] Pick which skills to include (`brief`, `workshop`, `workspace`)
+- [x] Generalize each one (placeholders for ids, paths, accounts)
+- [x] Index of skills in README (`skills/README.md`, linked from the main README)
 
 ## 5. Scheduled tasks and architecture
 Acceptance: templates run on both machines' schedulers or are clearly marked;

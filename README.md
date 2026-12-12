@@ -13,7 +13,7 @@ from a setup that is used daily, with personal details replaced by placeholders.
 |---|---|---|
 | [GitHub guard](#github-guard) | A PreToolUse hook that stops risky GitHub actions (public pushes, visibility changes, …) until a human confirms, with tests | Done |
 | [Layered CLAUDE.md](claude-md/) | Example user, workspace-root and project files, and how Claude Code combines them | Done |
-| Custom commands | Skills for project setup, audits and daily routines | TODO |
+| [Custom commands](skills/) | Three skills: a read-only daily brief, a portfolio workshop, and project setup and audits at the projects root | Done |
 | Scheduled tasks | Templates for recurring jobs | TODO |
 | Architecture | How the pieces fit together across two machines | TODO |
 | Mistakes log | Things that went wrong while building this, and the fixes | TODO |

@@ -78,7 +78,9 @@ rules still apply.
 - `<always-on-machine>` (macOS): always on; light work and scheduled tasks.
 
 ## Commands
-- `/<status-command>`: read-only status of the daily routines (morning brief,
-  job tracker, content pipeline, evening wrap-up).
-- `/<portfolio-command>`: selected portfolio projects and open decisions.
-- `/<workspace-command>`: infrastructure and audits at the projects root.
+- `/brief`: read-only status of the daily routines (morning brief, job
+  tracker, content pipeline, evening wrap-up).
+- `/workshop`: selected portfolio projects and open decisions.
+- `/workspace`: infrastructure and audits at the projects root.
+
+<!-- The three commands are skills; see skills/ in this repo. -->
