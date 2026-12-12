@@ -287,15 +287,21 @@ function handleGit(words, cwd, ctx) {
   return r ? [r] : [];
 }
 
+// The value of a flag as gh reads it: the last occurrence wins, and both
+// `--flag=v` and the short forms `-Rv` / `-R=v` are accepted.
 function flagValue(args, names) {
+  let value;
   for (let j = 0; j < args.length; j++) {
     for (const n of names) {
-      if (args[j] === n) return args[j + 1];
-      if (n.startsWith('--') && args[j].startsWith(n + '=')) return args[j].slice(n.length + 1);
-      if (!n.startsWith('--') && args[j].startsWith(n) && args[j].length > n.length) return args[j].slice(n.length);
+      if (args[j] === n) { value = args[j + 1]; break; }
+      if (n.startsWith('--') && args[j].startsWith(n + '=')) { value = args[j].slice(n.length + 1); break; }
+      if (!n.startsWith('--') && args[j].startsWith(n) && args[j].length > n.length) {
+        value = args[j].slice(n.length).replace(/^=/, '');
+        break;
+      }
     }
   }
-  return undefined;
+  return value;
 }
 
 function cwdSlugs(ctx, dir, withUpstream) {

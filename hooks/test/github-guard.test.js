@@ -92,6 +92,11 @@ test('denies making public through gh api', () => {
   assert.equal(bash('gh api -X PATCH repos/you/priv -f visibility=public'), 'deny');
   assert.equal(bash('gh api repos/you/priv -X PATCH -F private=false'), 'deny');
 });
+test('denies a public visibility hidden behind an earlier --visibility', () => {
+  // gh uses the last value of a repeated flag.
+  assert.equal(bash('gh repo edit you/priv --visibility private --visibility public --accept-visibility-change-consequences'), 'deny');
+  assert.equal(bash('gh repo edit you/priv --visibility=private --visibility=PUBLIC'), 'deny');
+});
 test('denies even with an env prefix', () => {
   assert.equal(bash('GH_TOKEN=abc gh repo edit --visibility public'), 'deny');
 });
@@ -190,6 +195,13 @@ test('allows renaming a private repo named with --repo', () => {
 });
 test('asks before renaming a public repo named with --repo', () => {
   assert.equal(bash('gh repo rename new-name --repo you/pub', '/work/priv'), 'ask');
+});
+test('uses the last --repo when it is repeated, as gh does', () => {
+  assert.equal(bash('gh repo rename new-name -R you/priv -R you/pub', '/work/priv'), 'ask');
+  assert.equal(bash('gh pr create -R you/priv --repo you/pub', '/work/priv'), 'ask');
+});
+test('reads -R=OWNER/REPO like gh does', () => {
+  assert.equal(bash('gh repo rename new-name -R=you/priv', '/work/pub'), null);
 });
 test('renames the current repo when no --repo is given', () => {
   assert.equal(bash('gh repo rename new-name', '/work/priv'), null);
