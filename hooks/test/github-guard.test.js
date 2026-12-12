@@ -407,6 +407,68 @@ test('PowerShell here-strings: @\'...\'@ is data, @"..."@ runs $()', () => {
   const dbl = '@"\nlog: $(git push origin main)\n"@ | git commit -F -';
   assert.equal(pwsh(dbl, '/work/pub'), 'ask');
 });
+// Found by the reviewer: inputs the executable-text parse must not get wrong.
+test('a quoted ) inside $(...) does not end the substitution', () => {
+  assert.equal(bash('echo "$(echo \'a)b\'; git push origin main)"', '/work/pub'), 'ask');
+  assert.equal(bash('echo "$(echo \')\'; gh repo edit you/priv --visibility public --accept-visibility-change-consequences)"', '/work/priv'), 'deny');
+  assert.equal(bash('echo $(echo ")"; git push origin main)', '/work/pub'), 'ask');
+});
+test('Bash ANSI-C quoting $\'...\' is read with its escapes', () => {
+  assert.equal(bash("echo $'it\\'s' $(git push origin main)", '/work/pub'), 'ask');
+  assert.equal(bash("echo $'\\'' ; git push origin main", '/work/pub'), 'ask');
+  assert.equal(bash("git commit -m $'line one\\nmentions `git push`'", '/work/pub'), null);
+});
+test('a parse the guard is unsure of falls back to scanning the whole command', () => {
+  assert.equal(bash('echo "unterminated $(git push origin main', '/work/pub'), 'ask');
+  assert.equal(bash("echo 'unterminated `git push origin main`", '/work/pub'), 'ask');
+});
+test('process substitution runs', () => {
+  assert.equal(bash('cat <(git push origin main)', '/work/pub'), 'ask');
+  assert.equal(bash('diff <(echo a) >(git push origin main)', '/work/pub'), 'ask');
+});
+test('a commit message is only data when git output does not feed another program', () => {
+  const msg = 'x; git push origin main';
+  assert.equal(bash(`git commit --allow-empty -F - <<'EOF' | sh\n${msg}\nEOF`, '/work/pub'), 'ask');
+  assert.equal(bash(`tee s.sh <<'EOF' | git commit -F -\n${msg}\nEOF`, '/work/pub'), 'ask');
+  assert.equal(bash(`git commit -F - <<'EOF' 2>&1\n${msg}\nEOF`, '/work/pub'), null);
+});
+test('PowerShell accepts / as the parameter prefix', () => {
+  const enc = Buffer.from('git push origin main', 'utf16le').toString('base64');
+  assert.equal(pwsh("pwsh /c 'git push origin main'", '/work/pub'), 'ask');
+  assert.equal(bash("powershell /c 'git push origin main'", '/work/pub'), 'ask');
+  assert.equal(bash("pwsh -NoProfile /Command 'git push origin main'", '/work/pub'), 'ask');
+  assert.equal(bash(`pwsh /EncodedCommand ${enc}`, '/work/pub'), 'ask');
+  assert.equal(bash('powershell /File build.ps1', '/work/pub'), null);
+});
+test('an escaped $ does not start $\'...\' quoting', () => {
+  assert.equal(bash("echo \\$'\\' ; git push origin main", '/work/pub'), 'ask');
+  assert.equal(bash("echo $$'\\' ; git push origin main", '/work/pub'), 'ask');
+  assert.equal(bash("echo \\$$'\\'' ; git push origin main", '/work/pub'), 'ask');
+});
+test('a commit message is not data when git output goes to a file', () => {
+  const msg = 'x; git push origin main';
+  assert.equal(bash(`git commit --allow-empty -F - <<'EOF' > s.sh\n${msg}\nEOF\nsh s.sh`, '/work/pub'), 'ask');
+  assert.equal(bash(`git commit -F - <<'EOF' >> log.txt\n${msg}\nEOF`, '/work/pub'), 'ask');
+});
+test('PowerShell -Command prefixes the reviewer found, and -CommandWithArgs', () => {
+  for (const flag of ['-co', '-Co', '-cwa', '-CommandWithArgs', '-commandw']) {
+    assert.equal(bash(`pwsh ${flag} 'git push origin main'`, '/work/pub'), 'ask', flag);
+  }
+});
+test('Windows PowerShell runs bare arguments as a command', () => {
+  assert.equal(bash('powershell git push origin main', '/work/pub'), 'ask');
+  assert.equal(bash('powershell -NoProfile -ExecutionPolicy Bypass git push origin main', '/work/pub'), 'ask');
+  assert.equal(bash('powershell -File build.ps1', '/work/pub'), null);
+});
+test('Invoke-RestMethod -CustomMethod is a method', () => {
+  assert.equal(pwsh('irm https://api.github.com/repos/you/pub -CustomMethod PATCH'), 'ask');
+});
+test('a visibility value that is not a plain word asks', () => {
+  assert.equal(bash('gh repo edit you/priv --visibility {public,} --accept-visibility-change-consequences', '/work/priv'), 'ask');
+  assert.equal(pwsh("gh repo edit you/priv --visibility ('pub'+'lic') --accept-visibility-change-consequences", '/work/priv'), 'ask');
+  assert.equal(bash('gh repo edit you/priv --visibility private', '/work/priv'), null);
+});
+
 test('eval and real substitutions are still scanned', () => {
   assert.equal(bash("eval 'git push origin main'", '/work/priv'), 'ask');
   assert.equal(bash('git push $(echo origin) main', '/work/priv'), 'ask');

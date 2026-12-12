@@ -59,10 +59,17 @@ function parseSegments(cmd, heredocs = true) {
     const c = cmd[i];
     if (quote) {
       cur += c;
+      if (quote === 'ansi') {
+        // Bash $'...': a backslash escapes, so \' does not end it.
+        if (c === '\\' && i + 1 < cmd.length) cur += cmd[++i];
+        else if (c === "'") quote = null;
+        continue;
+      }
       if (c === quote) quote = null;
       else if (c === '\\' && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
       continue;
     }
+    if (heredocs && c === "'" && startsAnsiC(cmd, i)) { quote = 'ansi'; cur += c; continue; }
     if (!heredocs) {
       const end = psHereStringEnd(cmd, i);
       if (end !== -1) { cur += cmd.slice(i, end); i = end - 1; continue; }
@@ -109,63 +116,131 @@ function psHereStringEnd(s, i) {
   return close ? i + 2 + close.index + close[0].length : s.length;
 }
 
-// Index of the ) that closes the $( at s[i]; s.length when it is not closed.
-function closingParen(s, i) {
+// Thrown when the executable-text parse meets input it does not model (an unterminated
+// quote or substitution). The caller then scans the whole command, as before.
+class Unsure extends Error {}
+
+// Whether the ' at s[i] opens Bash ANSI-C quoting: it follows a $ that is neither
+// escaped by a backslash nor the second half of $$ (the shell's PID).
+function startsAnsiC(s, i) {
+  let run = 0;
+  while (s[i - 1 - run] === '$') run++;
+  let slashes = 0;
+  while (s[i - 1 - run - slashes] === '\\') slashes++;
+  if (slashes % 2) run--;
+  return run % 2 === 1;
+}
+
+function skipSingle(s, i) {
+  const e = s.indexOf("'", i + 1);
+  if (e === -1) throw new Unsure();
+  return e;
+}
+
+// Bash ANSI-C quoting $'...': a backslash escapes, so \' does not end it.
+function skipAnsiC(s, i) {
+  for (let j = i + 2; j < s.length; j++) {
+    if (s[j] === '\\') { j++; continue; }
+    if (s[j] === "'") return j;
+  }
+  throw new Unsure();
+}
+
+function closingBacktick(s, i) {
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[j] === '\\') { j++; continue; }
+    if (s[j] === '`') return j;
+  }
+  throw new Unsure();
+}
+
+// The index of the " that closes the string opened at s[i], and whether the string
+// contains a substitution that runs.
+function scanDouble(s, i, ps) {
+  const esc = ps ? '`' : '\\';
+  let sub = false;
+  for (let j = i + 1; j < s.length; j++) {
+    const c = s[j];
+    if (c === esc) { j++; continue; }
+    if (c === '"') return { end: j, sub };
+    if (c === '$' && s[j + 1] === '(') { j = closingParen(s, j, ps); sub = true; continue; }
+    if (!ps && c === '`') { j = closingBacktick(s, j); sub = true; }
+  }
+  throw new Unsure();
+}
+
+// Index of the ) that closes the ( at s[i + 1] ($(, <( or >( at s[i]), skipping quoted text.
+function closingParen(s, i, ps) {
+  const esc = ps ? '`' : '\\';
   let depth = 0;
   for (let j = i + 1; j < s.length; j++) {
-    if (s[j] === '(') depth++;
-    else if (s[j] === ')' && --depth === 0) return j;
+    const c = s[j];
+    if (c === esc) { j++; continue; }
+    if (!ps && c === "'" && startsAnsiC(s, j)) { j = skipAnsiC(s, j - 1); continue; }
+    if (c === "'") { j = skipSingle(s, j); continue; }
+    if (c === '"') { j = scanDouble(s, j, ps).end; continue; }
+    if (!ps && c === '`') { j = closingBacktick(s, j); continue; }
+    if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return j;
   }
-  return s.length;
+  throw new Unsure();
 }
 
 // What the shell itself will run in one simple command, with quoted text that is only data
-// left out. Bash: single quotes are literal; inside double quotes $(...) and `...` still run;
-// a backslash escapes. PowerShell: single quotes and @'...'@ are literal; inside double quotes
-// and @"..."@ $(...) runs; the backtick is the escape character, not a substitution.
-// Returns the text to scan and whether it contains a substitution.
+// left out. Bash: single quotes and $'...' are literal; inside double quotes $(...) and `...`
+// still run; a backslash escapes; <(...) and >(...) run. PowerShell: single quotes and
+// @'...'@ are literal; inside double quotes and @"..."@ $(...) runs; the backtick is the
+// escape character, not a substitution. A double-quoted string that contains a substitution
+// is kept whole, so text after a ) the parse misreads is still scanned.
+// Returns the text to scan and whether it contains a substitution; when the parse is unsure,
+// the whole command.
 function executableText(seg, ps) {
+  try {
+    return parseExecutable(seg, ps);
+  } catch (e) {
+    if (e instanceof Unsure) return { text: seg, subst: true };
+    throw e;
+  }
+}
+
+function parseExecutable(seg, ps) {
   const esc = ps ? '`' : '\\';
   let text = '';
   let subst = false;
   const take = (inner) => { subst = true; text += `\n${inner}\n`; };
-  // Substitutions inside a double-quoted string (or @"..."@ body) from i to end.
-  const inDouble = (from, to) => {
-    for (let j = from; j < to; j++) {
-      if (seg[j] === esc) { j++; continue; }
-      if (seg[j] === '$' && seg[j + 1] === '(') { const e = closingParen(seg, j); take(seg.slice(j + 2, e)); j = e; continue; }
-      if (!ps && seg[j] === '`') {
-        const e = seg.indexOf('`', j + 1);
-        take(seg.slice(j + 1, e === -1 ? to : e));
-        j = e === -1 ? to : e;
-      }
-    }
-  };
   for (let i = 0; i < seg.length; i++) {
     const c = seg[i];
     if (c === esc) { i++; text += ' '; continue; }
     if (ps) {
       const end = psHereStringEnd(seg, i);
-      if (end !== -1) { if (seg[i + 1] === '"') inDouble(i + 2, end); text += ' '; i = end - 1; continue; }
-    }
-    if (c === "'") { const e = seg.indexOf("'", i + 1); i = e === -1 ? seg.length : e; text += ' '; continue; }
-    if (c === '"') {
-      let e = i + 1;
-      while (e < seg.length && seg[e] !== '"') {
-        if (seg[e] === esc) e++;
-        else if (seg[e] === '$' && seg[e + 1] === '(') e = closingParen(seg, e);
-        e++;
+      if (end !== -1) {
+        if (seg.slice(end - 2, end) !== seg[i + 1] + '@') throw new Unsure();
+        const body = seg.slice(i + 2, end - 2);
+        if (seg[i + 1] === '"' && body.includes('$(')) take(body);
+        text += ' ';
+        i = end - 1;
+        continue;
       }
-      inDouble(i + 1, Math.min(e, seg.length));
+    }
+    if (!ps && c === "'" && startsAnsiC(seg, i)) { i = skipAnsiC(seg, i - 1); text += ' '; continue; }
+    if (c === "'") { i = skipSingle(seg, i); text += ' '; continue; }
+    if (c === '"') {
+      const d = scanDouble(seg, i, ps);
+      if (d.sub) take(seg.slice(i + 1, d.end));
       text += ' ';
+      i = d.end;
+      continue;
+    }
+    if (seg[i + 1] === '(' && (c === '$' || (!ps && (c === '<' || c === '>')))) {
+      const e = closingParen(seg, i, ps);
+      take(seg.slice(i + 2, e));
       i = e;
       continue;
     }
-    if (c === '$' && seg[i + 1] === '(') { const e = closingParen(seg, i); take(seg.slice(i + 2, e)); i = e; continue; }
     if (!ps && c === '`') {
-      const e = seg.indexOf('`', i + 1);
-      take(seg.slice(i + 1, e === -1 ? seg.length : e));
-      i = e === -1 ? seg.length : e;
+      const e = closingBacktick(seg, i);
+      take(seg.slice(i + 1, e));
+      i = e;
       continue;
     }
     text += c;
@@ -206,6 +281,13 @@ function tokenize(seg, ps) {
   let quote = null;
   for (let i = 0; i < seg.length; i++) {
     const c = seg[i];
+    if (quote === 'ansi') {
+      if (c === '\\' && i + 1 < seg.length) { cur += seg[++i]; continue; }
+      if (c === "'") { quote = null; continue; }
+      cur += c;
+      continue;
+    }
+    if (!ps && c === "'" && startsAnsiC(seg, i)) { cur = cur.slice(0, -1); quote = 'ansi'; has = true; continue; }
     if (quote) {
       if (c === quote) { quote = null; continue; }
       if (!ps && c === '\\' && quote === '"' && i + 1 < seg.length && '"\\$`'.includes(seg[i + 1])) { cur += seg[++i]; continue; }
@@ -462,8 +544,8 @@ function handleGh(words, cwd, ctx) {
     if (action === 'edit') {
       const vis = flagValue(rest, ['--visibility']);
       if (vis && vis.toLowerCase() === 'public') return [{ decision: 'deny', reason: DENY_PUBLIC }];
-      // A variable or substitution could expand to "public".
-      if (vis && /[$`]/.test(vis)) return [{ decision: 'ask', reason: `gh repo edit: the visibility value ${vis} is not a literal` }];
+      // A variable, substitution, brace expansion or expression could become "public".
+      if (vis && !/^(private|internal)$/i.test(vis)) return [{ decision: 'ask', reason: `gh repo edit: the visibility value ${vis} is not a plain word` }];
       if (!slugs.length) return [{ decision: 'ask', reason: 'gh repo edit: could not determine the target repository' }];
       return slugs.map((s) => checkSlug(ctx, s, 'gh repo edit')).filter(Boolean);
     }
@@ -537,7 +619,7 @@ function handleHttp(words) {
     if (psCmdlet) {
       // PowerShell: any unambiguous prefix (-Meth), and -Param:value.
       const p = /^-([A-Za-z]+)(?::(.*))?$/.exec(w);
-      if (p && p[1].length >= 2 && 'method'.startsWith(p[1].toLowerCase())) {
+      if (p && p[1].length >= 2 && ['method', 'custommethod'].some((n) => n.startsWith(p[1].toLowerCase()))) {
         method = p[2] !== undefined ? p[2] : words[++j];
         continue;
       }
@@ -571,11 +653,19 @@ const PASSTHROUGH = new Set(['cat', 'tee']);
 
 // Which program ends up reading the heredoc of segment k: follow cat/tee through pipes.
 // null means the body is only written to a file or printed.
+// `direct` is true when the body reaches the reader unchanged (straight, or through a plain
+// `cat`) and the reader's output does not feed another program.
 function heredocReader(segs, k) {
+  let plain = true;
   for (let j = k; j < segs.length; j++) {
     const words = stripPrefixes(tokenize(segs[j].text, false));
     const name = baseName(words[0] || '');
-    if (!PASSTHROUGH.has(name)) return { name, words };
+    if (!PASSTHROUGH.has(name)) {
+      // git's output written to a file can be run later, like a pipe into sh.
+      const toFile = /(^|[^0-9])>|(^|\s)1>|&>/.test(segs[j].text.replace(/2>&1/g, ''));
+      return { name, words, direct: plain && segs[j].sep !== '|' && !toFile };
+    }
+    if (name !== 'cat' || words.length > 1) plain = false;
     if (segs[j].sep !== '|') return null;
   }
   return null;
@@ -607,7 +697,7 @@ function analyzeHeredocs(segs, k, dir, ctx, depth) {
       if (subs.length) results.push(...scanText(subs.join('\n')));
     }
     if (!reader) continue;
-    if (reader.name === 'git' && readsMessageFromStdin(reader.words)) continue;
+    if (reader.name === 'git' && reader.direct && readsMessageFromStdin(reader.words)) continue;
     const name = reader.name;
     if (SHELLS.has(name) && name !== 'cmd' && depth < 3) {
       results.push(...analyzeCommand(doc.body, dir, ctx, /^(pwsh|powershell)$/.test(name), depth + 1));
@@ -624,8 +714,19 @@ const EXPRESSION_RUNNERS = new Set(['iex', 'invoke-expression']);
 // Flags that hand a shell a command string. sh-family shells accept -c inside a cluster
 // (bash -lc). PowerShell accepts any unambiguous prefix of a parameter name.
 const SH_COMMAND = /^-[A-Za-z]*c[A-Za-z]*$/;
-const PS_COMMAND = /^-(c|com|comm|comma|comman|command)$/i;
-const PS_ENCODED = /^-(e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i;
+// -Command or -CommandWithArgs (-cwa), by any prefix pwsh and Windows PowerShell accept,
+// written with - or /.
+function isPsCommandFlag(w) {
+  const p = /^[-/]([A-Za-z]+)$/.exec(w);
+  if (!p) return false;
+  const n = p[1].toLowerCase();
+  return n === 'c' || n === 'co' || n === 'cwa' || (n.length >= 3 && 'commandwithargs'.startsWith(n));
+}
+// Windows PowerShell parameters that take a value; with none of -Command, -File or
+// -EncodedCommand, the first other word starts a command.
+const PS_VALUE_PARAM = /^[-/](ex\w*|ep|w\w*|v\w*|inp\w*|if|o\w*|of|conf\w*|psc\w*|settings\w*|workingdirectory|wd)$/i;
+const PS_FILE = /^[-/](f|fi|fil|file)$/i;
+const PS_ENCODED = /^[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i;
 const CMD_COMMAND = /^\/[ck]$/i;
 
 // Analyse the command a shell is given with -c, -Command, /c or -EncodedCommand.
@@ -641,8 +742,16 @@ function shellInner(name, words, dir, ctx, depth) {
       }
       return analyzeCommand(Buffer.from(b64, 'base64').toString('utf16le'), dir, ctx, true, depth + 1);
     }
-    const isCommand = ps ? PS_COMMAND.test(w) : name === 'cmd' ? CMD_COMMAND.test(w) : SH_COMMAND.test(w);
+    const isCommand = ps ? isPsCommandFlag(w) : name === 'cmd' ? CMD_COMMAND.test(w) : SH_COMMAND.test(w);
     if (isCommand) return analyzeCommand(words.slice(k + 1).join(' '), dir, ctx, ps, depth + 1);
+    if (ps && PS_FILE.test(w)) return null;
+  }
+  if (name === 'powershell') {
+    for (let k = 1; k < words.length; k++) {
+      if (PS_VALUE_PARAM.test(words[k])) { k++; continue; }
+      if (/^[-/]/.test(words[k])) continue;
+      return analyzeCommand(words.slice(k).join(' '), dir, ctx, true, depth + 1);
+    }
   }
   return null;
 }
