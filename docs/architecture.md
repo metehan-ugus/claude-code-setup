@@ -135,14 +135,14 @@ Every task, and every skill that writes, follows the same rules:
 flowchart TB
     subgraph laptop["Windows laptop: heavy work"]
         LCC["Claude Code<br/>/brief, /workshop"]
-        LG["GitHub guard hook"]
-        LR["Root CLAUDE.md"]
+        LGH["GitHub guard hook"]
+        LRC["Root CLAUDE.md"]
     end
 
     subgraph mini["Mac mini: always on"]
         MCC["Claude Code<br/>/brief, /workshop"]
-        MG["GitHub guard hook"]
-        MR["Root CLAUDE.md"]
+        MGH["GitHub guard hook"]
+        MRC["Root CLAUDE.md"]
     end
 
     CLOUD["Cloud scheduled tasks"]
@@ -150,8 +150,8 @@ flowchart TB
     CHAT["claude.ai chat memory"]
 
     CLOUD -->|"write and read"| DB
-    LCC -->|"read; approved status writes"| DB
-    MCC -->|"read; approved status writes"| DB
+    LCC -->|"reads, approved status writes"| DB
+    MCC -->|"reads, approved status writes"| DB
     LCC -.->|"no access"| CHAT
     MCC -.->|"no access"| CHAT
 ```
