@@ -38,9 +38,10 @@ works without the author's private tools.
 ## 5. Scheduled tasks and architecture
 Acceptance: templates run on both machines' schedulers or are clearly marked;
 one architecture diagram shows how the pieces fit.
-- [ ] Scheduled-task templates with placeholders
-- [ ] Architecture diagram (Mermaid or SVG) and short explanation
-- [ ] Note on the two-machine split (heavy work vs. always-on)
+- [x] Scheduled-task templates with placeholders (cloud tasks; local use is
+  described in `scheduled-tasks/README.md`)
+- [x] Architecture diagram (Mermaid or SVG) and short explanation
+- [x] Note on the two-machine split (heavy work vs. always-on)
 
 ## 6. Mistakes log, secret scan, publishing checklist
 Acceptance: gitleaks scan of the full history is clean; checklist is complete;

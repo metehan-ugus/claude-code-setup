@@ -14,8 +14,8 @@ from a setup that is used daily, with personal details replaced by placeholders.
 | [GitHub guard](#github-guard) | A PreToolUse hook that stops risky GitHub actions (public pushes, visibility changes, …) until a human confirms, with tests | Done |
 | [Layered CLAUDE.md](claude-md/) | Example user, workspace-root and project files, and how Claude Code combines them | Done |
 | [Custom commands](skills/) | Three skills: a read-only daily brief, a portfolio workshop, and project setup and audits at the projects root | Done |
-| Scheduled tasks | Templates for recurring jobs | TODO |
-| Architecture | How the pieces fit together across two machines | TODO |
+| [Scheduled tasks](scheduled-tasks/) | Four daily task prompts (career radar, content radar, morning brief, evening wrap-up) that hand work to each other through page databases | Done |
+| [Architecture](docs/architecture.md) | How the tasks, pages, skills and hooks fit together across two machines, with diagrams | Done |
 | Mistakes log | Things that went wrong while building this, and the fixes | TODO |
 
 ## Principles
@@ -47,6 +47,10 @@ Each piece exists because something went wrong, or nearly did, without it.
 7. **Mistakes are written down.** When the setup misbehaves, the fix and the
    reason go into a log, so the same mistake is not made twice. **TODO**
    (milestone 6).
+8. **Automations prepare, people decide.** Scheduled tasks research, draft and
+   summarise, but never send, publish or buy, and never write the owner's
+   decisions. A suggested status change goes into a queue that the owner
+   approves on the page. See [`docs/architecture.md`](docs/architecture.md).
 
 ## GitHub guard
 
