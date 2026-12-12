@@ -19,7 +19,7 @@ from a setup that is used daily, with personal details replaced by placeholders.
 | [Custom commands](skills/) | Three skills: a read-only daily brief, a portfolio workshop, and project setup and audits at the projects root | Done |
 | [Scheduled tasks](scheduled-tasks/) | Four daily task prompts (career radar, content radar, morning brief, evening wrap-up) that hand work to each other through page databases | Done |
 | [Architecture](docs/architecture.md) | How the tasks, pages, skills and hooks fit together across two machines, with diagrams | Done |
-| [Mistakes log](docs/mistakes.md) | Nine things that went wrong while building and running this, how each was noticed and fixed | Done |
+| [Mistakes log](docs/mistakes.md) | Ten things that went wrong while building and running this, how each was noticed and fixed | Done |
 
 ## Principles
 
@@ -71,7 +71,11 @@ JSON on stdin; the hook answers with `deny`, `ask`, or nothing.
 How it works:
 
 - It splits the command into simple commands on `;`, `&&`, `|` and newlines,
-  respecting quotes, and follows `cd`, `git -C`, `bash -c` and `pwsh -Command`.
+  respecting quotes, and follows `cd`, `git -C`, `bash -c` (also inside a flag
+  cluster such as `-lc`), `pwsh -Command` and `pwsh -EncodedCommand`.
+- Flags are read the way the program reads them: `--flag value` and
+  `--flag=value`, the last of a repeated flag, pflag booleans such as
+  `--public=true`, and PowerShell's `-Param:value` and abbreviations.
 - For `git push` it resolves the real target: an explicit URL, the named remote,
   or the default push remote (`branch.<name>.pushRemote`, `remote.pushDefault`,
   `branch.<name>.remote`, then `origin`). It then asks `gh repo view` for the
@@ -80,9 +84,12 @@ How it works:
   `cat` or `tee` is skipped. A body fed to `bash`, `sh`, `zsh`, `pwsh` or
   `powershell` is analysed as commands. A body fed to any other program (`node`,
   `python`, …) is scanned for risky patterns. In an unquoted heredoc,
-  `$(...)` and backticks are still checked, because the shell runs them.
-- Commands it cannot parse (command substitution, `eval`, REPL code) are scanned
-  with patterns and lean towards asking.
+  `$(...)` and backticks are still checked, because the shell runs them. A
+  heredoc given to `git commit -F -` or `git tag -F -` is a message, not code.
+- Commands it cannot parse (command substitution, `eval`, `Invoke-Expression`,
+  REPL code) are scanned with patterns and lean towards asking. Only the part
+  the shell runs is scanned: quoted text such as a commit message is data,
+  except for `$(...)` (and, in Bash, backticks) inside double quotes.
 
 To use it, copy `github-guard.js` to `~/.claude/hooks/` and merge
 [`hooks/settings.example.json`](hooks/settings.example.json) into

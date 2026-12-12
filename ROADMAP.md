@@ -76,14 +76,36 @@ See [`docs/publishing.md`](docs/publishing.md).
 - [ ] Owner decides on visibility and flips it
 - [ ] First green CI run on all six jobs; CI badge back in the README
 
-## Next: guard false alarms
+## Guard false alarms and flag spellings (0.1.2)
 Acceptance: a commit message that only mentions a risky command no longer
-asks or denies, and every case below has a test.
-- [ ] Treat a quoted heredoc given to `git commit -F -` (or `-F` with a file)
-  as data, like `cat` ([mistake 9](docs/mistakes.md#9-the-guard-read-a-commit-message-as-a-command))
-- [ ] Keep analysing what the shell runs inside a message: `$(...)` and
-  backticks in a double-quoted `-m "..."` or an unquoted heredoc
-- [ ] Single-quoted `-m '...'` is data
+asks or denies; every spelling of a flag the guard keys on is read the way
+the program reads it; every case below has a test.
+- [x] Treat a quoted heredoc given to `git commit -F -` (or `git tag -F -`)
+  as data ([mistake 9](docs/mistakes.md#9-the-guard-read-a-commit-message-as-a-command))
+- [x] Keep analysing what the shell runs inside a message: `$(...)` and
+  backticks in a double-quoted `-m "..."` or an unquoted heredoc (Bash);
+  `$(...)` in double quotes and `@"..."@` (PowerShell, where the backtick
+  is an escape)
+- [x] Single-quoted `-m '...'` and PowerShell `@'...'@` are data
+- [x] Flag spellings: pflag booleans (`--public=true`), `--flag=value`,
+  PowerShell `-Param:value` and prefixes, `sh -lc`, `pwsh -EncodedCommand`
+  ([mistake 10](docs/mistakes.md#10-the-guard-knew-only-one-spelling-of-a-flag))
+
+## Next: guard gaps found in the 0.1.2 review
+Found by the reviewer sub-agent; they predate 0.1.2. Each one lets a push or
+another public change run without a question. Acceptance: each case below
+has a test and asks.
+- [ ] Bash: a command after a keyword (`if …; then git push; fi`, `do`,
+  `else`, `!`) and behind `timeout`, `nice -n`, `xargs`
+- [ ] Bash: `echo '…' | bash`, `bash -c -- '…'`,
+  `git -c alias.x='!git push' x`
+- [ ] Bash: `cd` inside a subshell `( … )`, and `popd`
+- [ ] PowerShell: `$r = git push`, `(git push)`, `. { … }` and `& { … }`,
+  `"…" | iex`, and `\"` (not an escape in PowerShell) in segment splitting
+- [ ] `gh api graphql` with the query in a file (`-F query=@file`, `--input`)
+- [ ] Data written first and run later: `cat > f.sh; sh f.sh`, and a
+  `git commit -F -` message whose output leaves a subshell `( … ) | sh` or a
+  group `{ … } > f.sh`, or that is run as `sh .git/COMMIT_EDITMSG`
 
 ## 7. Sub-agent example (optional)
 Not required for applications; revisit after milestones 1–6 are done.

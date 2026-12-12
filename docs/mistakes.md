@@ -4,7 +4,7 @@ Things that went wrong, or nearly did, while building and running this setup.
 Each entry says what happened, how it was noticed, how it was fixed and what
 changed in the way the setup is built.
 
-Entries 1–3 and 8–9 are about the GitHub guard and its tests. Entries 4–7
+Entries 1–3 and 8–10 are about the GitHub guard and its tests. Entries 4–7
 come from the scheduled tasks and the architecture write-up; their fixes are
 in the [task templates](../scheduled-tasks/) and in
 [`architecture.md`](architecture.md#problems-found-while-running-it).
@@ -198,12 +198,66 @@ caused by message text, and asked. The owner approved writing the messages to
 a file with the editor tool and committing with `git commit -F <file>`: the
 commit is local and no shell runs the file's text.
 
-**Fix.** Not in 0.1.1; it is on the [roadmap](../ROADMAP.md). The fix must
-tell data from code. A quoted heredoc given to `git commit -F -` is data. A
-double-quoted `-m "..."` is not entirely data: `$(...)` and backticks inside
-it run in the shell before git sees the message, so they must still be
-analysed.
+**Fix.** In 0.1.1 the messages went through a file, and the guard itself was
+fixed in 0.1.2. It now tells data from code by asking what the shell runs.
+A heredoc given to `git commit -F -` or `git tag -F -` is the message: a
+quoted one is data, an unquoted one still has its `$(...)` and backticks
+analysed. Elsewhere only the executable part of a command is scanned. In
+Bash, single quotes are literal, while `$(...)` and backticks run even inside
+double quotes. In PowerShell, single quotes and `@'...'@` are literal,
+`$(...)` runs inside double quotes and `@"..."@`, and the backtick is the
+escape character, not a substitution. Before, any command containing `$(`
+or a backtick was scanned whole, quoted text included. Tests first: 6 of the
+new cases failed before the change.
+
+The first version of this fix opened three holes, and the reviewer sub-agent
+found all three before the merge. A `)` inside quotes within `$(...)` ended
+the substitution early, so the rest of it, a push or even a visibility
+change, was read as quoted text. Bash's `$'...'` quoting was not modelled.
+And a commit message was treated as data even when git's output was piped
+into `sh`. The parse now skips quoted text inside substitutions, knows
+`$'...'`, keeps a whole double-quoted string when it contains a
+substitution, and falls back to scanning the entire command whenever it
+meets an unterminated quote or substitution. The data rule applies only when
+the heredoc reaches git directly and git's output goes nowhere else. A
+second review round of those fixes found two more: a `\$` read as the start
+of `$'...'`, and git's output written to a file that `sh` then runs.
 
 **Lesson.** A guard that scans text will sooner or later meet text about
 itself. When it blocks, the right move is the same as for a real block: stop
-and ask, and record the false alarm as work.
+and ask, and record the false alarm as work. Fixing a false alarm loosens the
+guard, so the fix needs the same adversarial review as a new rule, and a
+parse that is unsure should fall back to the cautious path.
+
+## 10. The guard knew only one spelling of a flag
+
+**What happened.** The guard denied `gh repo create --public`, but it
+compared the word exactly. gh parses `--public` as a boolean flag, so
+`--public=true`, `--public=1`, `=t`, `=T`, `=TRUE` and `=True` also create a
+public repo, and none of them was denied. The same pattern was elsewhere:
+`gh api … --input=body.json` was read as a GET; PowerShell's
+`Invoke-RestMethod -Method:Delete` and the abbreviation `-Meth Delete` were
+read as a GET; `bash -lc "git push"` hid the `-c` in a flag cluster;
+`pwsh -EncodedCommand` was never decoded; `--visibility $V` was a variable
+the guard took for a literal.
+
+**How it was noticed.** The owner pointed out `--public=true` after 0.1.1
+and asked for a review of every exact flag match in the guard. Going through
+them one by one turned up the rest. The reviewer sub-agent then found what
+that pass missed: `pwsh -co` and `-cwa`, `-CustomMethod`, Windows
+PowerShell's bare `powershell <command>`, and visibility values built by
+brace expansion or a PowerShell expression. In a second round it caught a
+regression in the fix itself: the new PowerShell patterns knew only `-`,
+while PowerShell also accepts `/`, and the old code had at least recognised
+`/c`.
+
+**Fix.** Flags are read the way each program reads them: pflag booleans with
+their accepted values and the last value winning, `--flag=value` next to
+`--flag value`, PowerShell's `-Param:value` and unambiguous prefixes, short
+flag clusters for `sh -c`, and a decoded `-EncodedCommand`. A value the
+guard cannot pin down (a variable, an invalid boolean, base64 that does not
+decode) asks or denies; it never passes. Released in 0.1.2 under Security.
+
+**Lesson.** A deny rule that matches one spelling is a suggestion. For every
+flag the guard keys on, list the spellings the program accepts, and test
+each of them.
