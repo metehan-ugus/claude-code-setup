@@ -1,0 +1,268 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { decide } = require('../github-guard.js');
+
+// A small fake world: local repos with their remotes, and GitHub repo visibility.
+const WORLD = {
+  repos: {
+    '/work/pub': { branch: 'main', remotes: { origin: 'git@github.com:you/pub.git' } },
+    '/work/priv': { branch: 'main', remotes: { origin: 'https://github.com/you/priv.git' } },
+    '/work/fork': {
+      branch: 'fix-32981',
+      remotes: {
+        origin: 'https://github.com/you/project.git',
+        upstream: 'https://github.com/upstream-org/project.git',
+      },
+    },
+    '/work/gitlab': { branch: 'main', remotes: { origin: 'git@gitlab.com:someone/thing.git' } },
+    '/work/pushremote': {
+      branch: 'dev',
+      remotes: { origin: 'https://github.com/you/priv.git', pub: 'https://github.com/you/pub.git' },
+      config: { 'branch.dev.pushRemote': 'pub' },
+    },
+    '/work/privfork': {
+      branch: 'feature',
+      remotes: {
+        origin: 'https://github.com/you/priv.git',
+        upstream: 'https://github.com/upstream-org/project.git',
+      },
+    },
+    '/work/unknown': { branch: 'main', remotes: { origin: 'https://github.com/you/does-not-exist.git' } },
+  },
+  visibility: {
+    'you/pub': 'PUBLIC',
+    'you/priv': 'PRIVATE',
+    'you/project': 'PUBLIC',
+    'upstream-org/project': 'PUBLIC',
+  },
+};
+
+function fakeRun(world = WORLD) {
+  const calls = [];
+  const run = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'git' && args[0] === '-C') {
+      // Compare resolved paths on both sides so the fake repos also match on Windows (D:\work\priv).
+      const want = path.resolve(args[1]);
+      const key = Object.keys(world.repos).find((k) => path.resolve(k) === want);
+      const repo = key && world.repos[key];
+      const rest = args.slice(2);
+      if (!repo) return { code: 128, stdout: '' };
+      if (rest[0] === 'remote' && rest[1] === 'get-url') {
+        const name = rest[rest.length - 1];
+        return repo.remotes[name] ? { code: 0, stdout: repo.remotes[name] + '\n' } : { code: 2, stdout: '' };
+      }
+      if (rest[0] === 'remote' && rest.length === 1) {
+        return { code: 0, stdout: Object.keys(repo.remotes).join('\n') + '\n' };
+      }
+      if (rest[0] === 'symbolic-ref') return { code: 0, stdout: repo.branch + '\n' };
+      if (rest[0] === 'config' && rest[1] === '--get') {
+        const v = (repo.config || {})[rest[2]];
+        return v ? { code: 0, stdout: v + '\n' } : { code: 1, stdout: '' };
+      }
+      return { code: 1, stdout: '' };
+    }
+    if (cmd === 'gh' && args[0] === 'repo' && args[1] === 'view') {
+      const v = world.visibility[args[2]];
+      return v ? { code: 0, stdout: JSON.stringify({ visibility: v }) } : { code: 1, stdout: '' };
+    }
+    return { code: 1, stdout: '' };
+  };
+  run.calls = calls;
+  return run;
+}
+
+function bash(command, cwd = '/work/priv', run = fakeRun()) {
+  return decide({ tool_name: 'Bash', tool_input: { command }, cwd }, { run, home: '/home/user' }).decision;
+}
+
+// --- Making something public is never Claude's call: deny ---
+test('denies gh repo edit --visibility public', () => {
+  assert.equal(bash('gh repo edit you/priv --visibility public --accept-visibility-change-consequences'), 'deny');
+});
+test('denies gh repo edit --visibility=public', () => {
+  assert.equal(bash('gh repo edit --visibility=public'), 'deny');
+});
+test('denies creating a public repo', () => {
+  assert.equal(bash('gh repo create demo --public --source . --push'), 'deny');
+});
+test('denies making public through gh api', () => {
+  assert.equal(bash('gh api -X PATCH repos/you/priv -f visibility=public'), 'deny');
+  assert.equal(bash('gh api repos/you/priv -X PATCH -F private=false'), 'deny');
+});
+test('denies even with an env prefix', () => {
+  assert.equal(bash('GH_TOKEN=abc gh repo edit --visibility public'), 'deny');
+});
+
+// --- Private work flows freely ---
+test('allows creating a private repo', () => {
+  assert.equal(bash('gh repo create demo --private --source . --push'), null);
+});
+test('allows git push to a private repo', () => {
+  assert.equal(bash('git push origin main', '/work/priv'), null);
+});
+test('allows a plain git push whose default remote is private', () => {
+  assert.equal(bash('git push', '/work/priv'), null);
+});
+test('ignores unrelated commands', () => {
+  assert.equal(bash('npm test && git status && git log --grep push'), null);
+});
+test('does not treat a commit message as a push', () => {
+  assert.equal(bash('git commit -m "push the fix"'), null);
+});
+test('allows pushes to non-GitHub hosts', () => {
+  assert.equal(bash('git push', '/work/gitlab'), null);
+});
+
+// --- Public changes need a human's yes: ask ---
+test('asks before git push to a public repo', () => {
+  assert.equal(bash('git push origin main', '/work/pub'), 'ask');
+});
+test('asks before git push --delete on a public repo', () => {
+  assert.equal(bash('git push --delete origin old-branch', '/work/pub'), 'ask');
+});
+test('follows cd before git push', () => {
+  assert.equal(bash('cd ../pub && git push', '/work/priv'), 'ask');
+});
+test('follows git -C before push', () => {
+  assert.equal(bash('git -C /work/pub push origin main', '/work/priv'), 'ask');
+});
+test('uses branch pushRemote when no remote is given', () => {
+  assert.equal(bash('git push', '/work/pushremote'), 'ask');
+});
+test('asks when the push target is a GitHub URL of a public repo', () => {
+  assert.equal(bash('git push https://github.com/you/pub.git main', '/work/priv'), 'ask');
+});
+test('asks when visibility cannot be checked', () => {
+  assert.equal(bash('git push', '/work/unknown'), 'ask');
+});
+test('asks before opening a PR when the fork has a public upstream', () => {
+  assert.equal(bash('gh pr create --fill', '/work/fork'), 'ask');
+});
+test('asks before a PR whose upstream is public even when origin is private', () => {
+  assert.equal(bash('gh pr create --fill', '/work/privfork'), 'ask');
+});
+test('says whether the repo is public or could not be checked', () => {
+  const reason = (cmd, cwd) => decide({ tool_name: 'Bash', tool_input: { command: cmd }, cwd }, { run: fakeRun(), home: '/home/user' }).reason;
+  assert.match(reason('git push', '/work/pub'), /public repository/);
+  assert.match(reason('git push', '/work/unknown'), /could not be verified/);
+});
+test('allows PR on a private repo without upstream', () => {
+  assert.equal(bash('gh pr create --fill', '/work/priv'), null);
+});
+test('allows reading PRs and issues', () => {
+  assert.equal(bash('gh pr list && gh issue view 12 -R upstream-org/project', '/work/fork'), null);
+});
+test('asks before commenting on an issue in a public repo', () => {
+  assert.equal(bash('gh issue comment 32981 -R upstream-org/project -b "I can take this"'), 'ask');
+});
+test('asks before deleting a repo', () => {
+  assert.equal(bash('gh repo delete you/priv --yes'), 'ask');
+});
+test('asks before forking', () => {
+  assert.equal(bash('gh repo fork upstream-org/project --clone'), 'ask');
+});
+test('asks before editing a public repo description', () => {
+  assert.equal(bash('gh repo edit you/pub --description "x"'), 'ask');
+});
+test('allows editing a private repo description', () => {
+  assert.equal(bash('gh repo edit you/priv --description "x"'), null);
+});
+test('asks for gh api writes, allows reads', () => {
+  assert.equal(bash('gh api repos/upstream-org/project/issues/1/comments -f body=hi'), 'ask');
+  assert.equal(bash('gh api repos/upstream-org/project/issues/1'), null);
+  assert.equal(bash("gh api graphql -f query='query { viewer { login } }'"), null);
+  assert.equal(bash("gh api graphql -f query='mutation { addStar(input:{}) { clientMutationId } }'"), 'ask');
+});
+test('asks for curl writes to the GitHub API, allows reads', () => {
+  assert.equal(bash('curl -X POST https://api.github.com/repos/a/b/issues -d "{}"'), 'ask');
+  assert.equal(bash('curl -s https://api.github.com/repos/a/b'), null);
+});
+test('asks for gists and releases', () => {
+  assert.equal(bash('gh gist create notes.md'), 'ask');
+  assert.equal(bash('gh release create v1.0 -R you/pub'), 'ask');
+});
+
+// --- Commands hidden inside other commands ---
+test('looks inside bash -c', () => {
+  assert.equal(bash('bash -c "cd /work/pub && git push"', '/work/priv'), 'ask');
+});
+test('asks when a push hides in a substitution', () => {
+  assert.equal(bash('echo $(git push origin main)', '/work/priv'), 'ask');
+});
+
+// --- Other tools ---
+test('asks for GitHub MCP write tools, allows reads', () => {
+  const run = fakeRun();
+  const d = (tool_name) => decide({ tool_name, tool_input: {}, cwd: '/work/priv' }, { run, home: '/home/user' }).decision;
+  assert.equal(d('mcp__github__create_pull_request'), 'ask');
+  assert.equal(d('mcp__github__add_issue_comment'), 'ask');
+  assert.equal(d('mcp__github__get_file_contents'), null);
+  assert.equal(d('mcp__github__search_issues'), null);
+  assert.equal(d('mcp__claude-artifacts__db_write'), null);
+});
+test('scans code-mode REPL code for pushes', () => {
+  const run = fakeRun();
+  const r = decide({ tool_name: 'REPL', tool_input: { code: "await bash('git push origin main')" }, cwd: '/work/priv' }, { run, home: '/home/user' });
+  assert.equal(r.decision, 'ask');
+});
+test('handles redirections without mistaking them for remotes', () => {
+  assert.equal(bash('git push origin main 2>&1', '/work/priv'), null);
+  assert.equal(bash('git push 2>&1 | tail -5', '/work/priv'), null);
+  assert.equal(bash('git push > out.log 2>&1', '/work/priv'), null);
+});
+test('does not flag a grep for the words git push', () => {
+  assert.equal(bash('grep -rn "git push" docs/'), null);
+});
+test('handles the PowerShell tool', () => {
+  const run = fakeRun();
+  const r = decide({ tool_name: 'PowerShell', tool_input: { command: 'Set-Location /work/pub; git push' }, cwd: '/work/priv' }, { run, home: '/home/user' });
+  assert.equal(r.decision, 'ask');
+});
+
+// --- Heredocs: the body is data unless a shell or another program runs it ---
+const writeFile = (body, op = "cat > notes.md <<'EOF'") => `${op}\n${body}\nEOF`;
+const RISKY_BODY = 'gh repo edit --visibility public\ngit push origin main\nUse `gh pr create` | then; push';
+
+test('heredoc written to a file by cat is not analyzed', () => {
+  assert.equal(bash(writeFile(RISKY_BODY), '/work/pub'), null);
+});
+test('heredoc with the redirection after the delimiter is not analyzed', () => {
+  assert.equal(bash(writeFile(RISKY_BODY, "cat <<'EOF' > notes.md"), '/work/pub'), null);
+});
+test('heredoc written by tee is not analyzed', () => {
+  assert.equal(bash(writeFile(RISKY_BODY, "tee notes.md <<'EOF' >/dev/null"), '/work/pub'), null);
+});
+test('heredoc with <<- and a tab-indented terminator is not analyzed', () => {
+  assert.equal(bash('cat > notes.md <<-EOF\n\tgit push origin main\n\tEOF', '/work/pub'), null);
+});
+test('commands after a heredoc are still analyzed', () => {
+  assert.equal(bash(writeFile('just text') + '\ngit push origin main', '/work/pub'), 'ask');
+  assert.equal(bash(writeFile('just text') + '\ngh repo edit --visibility public', '/work/priv'), 'deny');
+});
+test('command substitution in an unquoted heredoc still runs, so it is checked', () => {
+  assert.equal(bash('cat > notes.md <<EOF\nlog: $(git push origin main)\nEOF', '/work/priv'), 'ask');
+  assert.equal(bash("cat > notes.md <<'EOF'\nlog: $(git push origin main)\nEOF", '/work/priv'), null);
+});
+test('heredoc given to a shell is analyzed as commands', () => {
+  assert.equal(bash("bash <<'EOF'\ncd /work/pub\ngit push\nEOF", '/work/priv'), 'ask');
+  assert.equal(bash("sh -s <<'EOF'\ngh repo edit --visibility public\nEOF", '/work/priv'), 'deny');
+  assert.equal(bash("zsh <<'EOF'\ngit push origin main\nEOF", '/work/priv'), null);
+});
+test('heredoc given to PowerShell is analyzed as PowerShell', () => {
+  assert.equal(bash("pwsh -NoProfile -Command - <<'EOF'\nSet-Location /work/pub; git push\nEOF", '/work/priv'), 'ask');
+  assert.equal(bash("powershell <<'EOF'\ngit push origin main\nEOF", '/work/priv'), null);
+});
+test('heredoc piped from cat into a shell is analyzed as commands', () => {
+  assert.equal(bash("cat <<'EOF' | bash\ncd /work/pub && git push\nEOF", '/work/priv'), 'ask');
+});
+test('heredoc given to another program stays cautious', () => {
+  assert.equal(bash("node <<'EOF'\nrequire('child_process').execSync('git push origin main');\nEOF", '/work/priv'), 'ask');
+  assert.equal(bash("python3 - <<'EOF'\nimport subprocess; subprocess.run(['git', 'push'])\nEOF", '/work/priv'), 'ask');
+  assert.equal(bash("node <<'EOF'\nconsole.log('hello');\nEOF", '/work/priv'), null);
+});
+test('a here-string is not mistaken for a heredoc', () => {
+  assert.equal(bash('cat <<< "hello" && git push origin main', '/work/pub'), 'ask');
+});

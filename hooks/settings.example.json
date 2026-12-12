@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|REPL|mcp__.*[Gg]it[Hh]ub.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<home>/.claude/hooks/github-guard.js\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

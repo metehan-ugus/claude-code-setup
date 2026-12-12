@@ -1,0 +1,557 @@
+#!/usr/bin/env node
+// GitHub guard: a Claude Code PreToolUse hook.
+// - Making a repo public (or creating a public one) is denied: only the repository owner does that.
+// - Anything else that changes public GitHub content (push to a public repo, PR, issue,
+//   comment, release, gist, fork, delete, API writes) asks for confirmation, in every
+//   permission mode including bypassPermissions.
+// - Private work (private repos, reads) passes through untouched.
+// No dependencies. Works on Windows, macOS and Linux with Node 18+.
+'use strict';
+
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd']);
+const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice']);
+const CD = new Set(['cd', 'pushd', 'set-location', 'sl', 'chdir']);
+const HTTP = new Set(['curl', 'wget', 'http', 'https', 'invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm']);
+
+const DENY_PUBLIC =
+  'GitHub guard: only the repository owner makes a repo public or creates a public repo. ' +
+  'Do not run this command and do not try another way; tell the user what needs to be done.';
+
+// ---------- shell parsing ----------
+
+// `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD` (not the here-string `<<<`).
+const HEREDOC = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|(\\?)([^\s;&|<>()'"]+))/;
+
+// Read the bodies of the pending heredocs, which start at `pos` (just after a newline).
+// Returns the position after the last terminator line.
+function readHeredocBodies(cmd, pos, pending) {
+  for (const doc of pending) {
+    const lines = [];
+    while (pos < cmd.length) {
+      let end = cmd.indexOf('\n', pos);
+      if (end === -1) end = cmd.length;
+      const raw = cmd.slice(pos, end).replace(/\r$/, '');
+      const line = doc.strip ? raw.replace(/^\t+/, '') : raw;
+      pos = end + 1;
+      if (line === doc.delim) break;
+      lines.push(line);
+    }
+    doc.body = lines.join('\n');
+  }
+  return pos;
+}
+
+// Split a command line into simple commands on unquoted ; & | and newlines.
+// Keeps redirections such as 2>&1 and &> intact. Each segment records the separator
+// that ended it and, in shell mode, the heredocs it opened, with their bodies removed
+// from the command text.
+function parseSegments(cmd, heredocs = true) {
+  const segs = [];
+  let cur = '';
+  let quote = null;
+  let docs = [];
+  let pending = [];
+  const end = (sep) => { segs.push({ text: cur.trim(), sep, heredocs: docs }); cur = ''; docs = []; };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = null;
+      else if (c === '\\' && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    if (c === '\\' && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
+    if (heredocs && c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<' && cmd[i - 1] !== '<') {
+      const m = HEREDOC.exec(cmd.slice(i));
+      if (m) {
+        const quoted = m[2] !== undefined || m[3] !== undefined || m[4] === '\\';
+        const doc = { delim: m[2] ?? m[3] ?? m[5], quoted, strip: m[1] === '-', body: '' };
+        docs.push(doc);
+        pending.push(doc);
+        cur += ' ';
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    if (c === '\n' && pending.length) {
+      i = readHeredocBodies(cmd, i + 1, pending) - 1;
+      pending = [];
+      end('\n');
+      continue;
+    }
+    if (c === '&' && (cmd[i - 1] === '>' || cmd[i + 1] === '>')) { cur += c; continue; }
+    if (c === '|') { end(cmd[i + 1] === '|' || cmd[i - 1] === '|' ? '||' : '|'); continue; }
+    if (c === ';' || c === '\n' || c === '&') { end(c); continue; }
+    cur += c;
+  }
+  end('');
+  return segs.filter((s) => s.text);
+}
+
+function splitSegments(cmd) {
+  return parseSegments(cmd).map((s) => s.text);
+}
+
+// The text of each $(...) and `...` in a string: what an unquoted heredoc would run.
+function substitutions(text) {
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') { i++; continue; }
+    if (text[i] === '$' && text[i + 1] === '(') {
+      let depth = 0;
+      let j = i + 1;
+      for (; j < text.length; j++) {
+        if (text[j] === '(') depth++;
+        else if (text[j] === ')' && --depth === 0) break;
+      }
+      out.push(text.slice(i + 2, j));
+      i = j;
+    } else if (text[i] === '`') {
+      const j = text.indexOf('`', i + 1);
+      out.push(text.slice(i + 1, j === -1 ? text.length : j));
+      if (j === -1) break;
+      i = j;
+    }
+  }
+  return out;
+}
+
+// Split one simple command into words, removing quotes.
+// In PowerShell mode a backslash is a normal character (Windows paths).
+function tokenize(seg, ps) {
+  const words = [];
+  let cur = '';
+  let has = false;
+  let quote = null;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (quote) {
+      if (c === quote) { quote = null; continue; }
+      if (!ps && c === '\\' && quote === '"' && i + 1 < seg.length && '"\\$`'.includes(seg[i + 1])) { cur += seg[++i]; continue; }
+      cur += c;
+      continue;
+    }
+    if (c === "'" || c === '"') { quote = c; has = true; continue; }
+    if (!ps && c === '\\' && i + 1 < seg.length) { cur += seg[++i]; has = true; continue; }
+    if (/\s/.test(c)) { if (has || cur) words.push(cur); cur = ''; has = false; continue; }
+    cur += c;
+  }
+  if (has || cur) words.push(cur);
+  return dropRedirections(words)
+    .map((w, i, all) => (i === 0 ? w.replace(/^[({]+/, '') : i === all.length - 1 ? w.replace(/[)}]+$/, '') : w))
+    .filter((w) => w !== '');
+}
+
+// Remove redirections: `2>&1`, `>out.log`, and a bare `>` / `2>` / `<` / `&>` with its target.
+function dropRedirections(words) {
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (/^(\d*(>>?|<)|&>>?)$/.test(w)) { i++; continue; }
+    if (/^(\d*(>>?|<)|&>>?)./.test(w)) continue;
+    out.push(w);
+  }
+  return out;
+}
+
+function stripPrefixes(words) {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
+    const name = baseName(w);
+    if (WRAPPERS.has(name)) {
+      i++;
+      while (i < words.length && (words[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) i++;
+      continue;
+    }
+    break;
+  }
+  return words.slice(i);
+}
+
+function baseName(w) {
+  return path.basename(String(w).replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
+}
+
+function resolveDir(cwd, p, home) {
+  if (!p || p === '~') return home || cwd;
+  let q = p;
+  if (q.startsWith('~/') || q.startsWith('~\\')) q = path.join(home || '', q.slice(2));
+  if (process.platform === 'win32' && /^\/[a-zA-Z](\/|$)/.test(q)) q = q[1] + ':\\' + q.slice(3); // Git Bash /d/x
+  return path.resolve(cwd, q);
+}
+
+// ---------- git / GitHub lookups ----------
+
+function makeCtx(deps) {
+  const cache = new Map();
+  const run = deps.run;
+  const ctx = {
+    home: deps.home,
+    git(dir, args) {
+      const r = run('git', ['-C', dir, ...args]);
+      return r && r.code === 0 ? String(r.stdout).trim() : null;
+    },
+    visibility(slug) {
+      const key = slug.toLowerCase();
+      if (cache.has(key)) return cache.get(key);
+      let v = null;
+      const r = run('gh', ['repo', 'view', slug, '--json', 'visibility']);
+      if (r && r.code === 0) {
+        try { v = String(JSON.parse(r.stdout).visibility || '').toUpperCase() || null; } catch { v = null; }
+      }
+      cache.set(key, v);
+      return v;
+    },
+  };
+  return ctx;
+}
+
+function githubSlug(url) {
+  const m = /github\.com[:/]+([^/\s:]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+function looksLikeUrl(s) {
+  return /^(https?|ssh|git|file):\/\//i.test(s) || /^[^/\s]+@[^:\s]+:/.test(s);
+}
+
+function looksLikePath(s) {
+  return /^(\.{1,2}[\\/]|[\\/]|[a-zA-Z]:[\\/])/.test(s);
+}
+
+function remoteUrl(ctx, dir, name) {
+  return ctx.git(dir, ['remote', 'get-url', '--push', name]);
+}
+
+function defaultPushRemote(ctx, dir) {
+  const branch = ctx.git(dir, ['symbolic-ref', '--short', 'HEAD']);
+  if (branch) {
+    const pr = ctx.git(dir, ['config', '--get', `branch.${branch}.pushRemote`]);
+    if (pr) return pr;
+  }
+  const pd = ctx.git(dir, ['config', '--get', 'remote.pushDefault']);
+  if (pd) return pd;
+  if (branch) {
+    const br = ctx.git(dir, ['config', '--get', `branch.${branch}.remote`]);
+    if (br && br !== '.') return br;
+  }
+  return 'origin';
+}
+
+// Decide for one GitHub repository slug that a change would touch.
+function checkSlug(ctx, slug, what) {
+  const v = ctx.visibility(slug);
+  if (v === 'PRIVATE' || v === 'INTERNAL') return null;
+  if (v === 'PUBLIC') return { decision: 'ask', reason: `${what} (${slug}, public repository)` };
+  return { decision: 'ask', reason: `${what} (${slug}; visibility could not be verified)` };
+}
+
+// ---------- per-command handlers ----------
+
+function handleGit(words, cwd, ctx) {
+  let i = 1;
+  let dir = cwd;
+  while (i < words.length && words[i].startsWith('-')) {
+    const w = words[i];
+    if (w === '-C') { dir = resolveDir(dir, words[i + 1], ctx.home); i += 2; continue; }
+    if (w === '-c' || w === '--git-dir' || w === '--work-tree' || w === '--namespace') { i += 2; continue; }
+    i++;
+  }
+  if (words[i] !== 'push') return [];
+  const args = words.slice(i + 1);
+  const positionals = [];
+  let repoOpt = null;
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j];
+    if (a === '--') { positionals.push(...args.slice(j + 1)); break; }
+    if (a.startsWith('--repo=')) { repoOpt = a.slice(7); continue; }
+    if (a === '--repo') { repoOpt = args[++j]; continue; }
+    if (['-o', '--push-option', '--receive-pack', '--exec'].includes(a)) { j++; continue; }
+    if (a.startsWith('-')) continue;
+    positionals.push(a);
+  }
+  const target = repoOpt || positionals[0];
+  let url;
+  if (target && (looksLikeUrl(target) || looksLikePath(target))) url = target;
+  else url = remoteUrl(ctx, dir, target || defaultPushRemote(ctx, dir));
+  if (!url) return [{ decision: 'ask', reason: 'git push: could not determine the target repository' }];
+  const slug = githubSlug(url);
+  if (!slug) return []; // not GitHub (local path, GitLab, ...)
+  const r = checkSlug(ctx, slug, 'git push');
+  return r ? [r] : [];
+}
+
+function flagValue(args, names) {
+  for (let j = 0; j < args.length; j++) {
+    for (const n of names) {
+      if (args[j] === n) return args[j + 1];
+      if (n.startsWith('--') && args[j].startsWith(n + '=')) return args[j].slice(n.length + 1);
+      if (!n.startsWith('--') && args[j].startsWith(n) && args[j].length > n.length) return args[j].slice(n.length);
+    }
+  }
+  return undefined;
+}
+
+function cwdSlugs(ctx, dir, withUpstream) {
+  const slugs = [];
+  const origin = githubSlug(remoteUrl(ctx, dir, 'origin'));
+  if (origin) slugs.push(origin);
+  if (withUpstream) {
+    const remotes = (ctx.git(dir, ['remote']) || '').split(/\s+/).filter(Boolean);
+    if (remotes.includes('upstream')) {
+      const up = githubSlug(remoteUrl(ctx, dir, 'upstream'));
+      if (up) slugs.push(up);
+    }
+  }
+  return slugs;
+}
+
+const GH_READ = {
+  pr: ['list', 'view', 'status', 'checkout', 'diff', 'checks'],
+  issue: ['list', 'view', 'status'],
+  release: ['list', 'view', 'download'],
+};
+
+function handleGh(words, cwd, ctx) {
+  const args = words.slice(1);
+  const group = args[0];
+  const action = args[1];
+  const rest = args.slice(2);
+  if (group === 'repo') {
+    if (action === 'create') {
+      return rest.includes('--public') ? [{ decision: 'deny', reason: DENY_PUBLIC }] : [];
+    }
+    const target = rest[0] && !rest[0].startsWith('-') ? rest[0] : null;
+    const slugs = target ? [target] : cwdSlugs(ctx, cwd, false);
+    if (action === 'edit') {
+      const vis = flagValue(rest, ['--visibility']);
+      if (vis && vis.toLowerCase() === 'public') return [{ decision: 'deny', reason: DENY_PUBLIC }];
+      if (!slugs.length) return [{ decision: 'ask', reason: 'gh repo edit: could not determine the target repository' }];
+      return slugs.map((s) => checkSlug(ctx, s, 'gh repo edit')).filter(Boolean);
+    }
+    if (action === 'delete') return [{ decision: 'ask', reason: `gh repo delete${target ? ' ' + target : ''}: deletes the repository` }];
+    if (action === 'fork') return [{ decision: 'ask', reason: 'gh repo fork: creates a public fork' }];
+    if (['rename', 'archive', 'unarchive'].includes(action)) {
+      if (!slugs.length) return [{ decision: 'ask', reason: `gh repo ${action}: could not determine the target repository` }];
+      return slugs.map((s) => checkSlug(ctx, s, `gh repo ${action}`)).filter(Boolean);
+    }
+    return [];
+  }
+  if (group === 'pr' || group === 'issue' || group === 'release') {
+    if (!action || GH_READ[group].includes(action)) return [];
+    const explicit = flagValue(rest, ['--repo', '-R']);
+    const slugs = explicit ? [explicit] : cwdSlugs(ctx, cwd, true);
+    const what = `gh ${group} ${action}`;
+    if (!slugs.length) return [{ decision: 'ask', reason: `${what}: could not determine the target repository` }];
+    return slugs.map((s) => checkSlug(ctx, s, what)).filter(Boolean);
+  }
+  if (group === 'gist') {
+    if (['create', 'edit', 'delete', 'rename'].includes(action)) return [{ decision: 'ask', reason: `gh gist ${action}: a gist lives at a public link` }];
+    return [];
+  }
+  if (group === 'api') return handleApi(args.slice(1));
+  return [];
+}
+
+function handleApi(a) {
+  let endpoint = null;
+  let method = null;
+  let hasFields = false;
+  const fieldValues = [];
+  for (let j = 0; j < a.length; j++) {
+    const w = a[j];
+    if (w === '-X' || w === '--method') { method = a[++j]; continue; }
+    if (/^-X./.test(w)) { method = w.slice(2); continue; }
+    if (w.startsWith('--method=')) { method = w.slice(9); continue; }
+    if (['-f', '-F', '--field', '--raw-field'].includes(w)) { hasFields = true; fieldValues.push(a[++j] || ''); continue; }
+    if (/^-[fF]./.test(w)) { hasFields = true; fieldValues.push(w.slice(2)); continue; }
+    if (/^--(raw-)?field=/.test(w)) { hasFields = true; fieldValues.push(w.split('=').slice(1).join('=')); continue; }
+    if (w === '--input') { hasFields = true; j++; continue; }
+    if (['-H', '--header', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview', '--hostname'].includes(w)) { j++; continue; }
+    if (w.startsWith('-')) continue;
+    if (!endpoint) endpoint = w;
+  }
+  const fields = fieldValues.join(' ');
+  if (endpoint === 'graphql') {
+    if (/\bmutation\b/i.test(fields)) {
+      if (/visibility\s*:\s*PUBLIC/i.test(fields)) return [{ decision: 'deny', reason: DENY_PUBLIC }];
+      return [{ decision: 'ask', reason: 'gh api graphql: a mutation that changes GitHub' }];
+    }
+    return [];
+  }
+  const m = String(method || (hasFields ? 'POST' : 'GET')).toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return [];
+  if (/visibility\s*=\s*public/i.test(fields) || /private\s*=\s*false/i.test(fields)) return [{ decision: 'deny', reason: DENY_PUBLIC }];
+  return [{ decision: 'ask', reason: `gh api ${m} ${endpoint || ''}`.trim() + ': writes to GitHub' }];
+}
+
+function handleHttp(words) {
+  const joined = words.join(' ');
+  if (!/(api|uploads)\.github\.com/i.test(joined)) return [];
+  let method = null;
+  let data = false;
+  for (let j = 1; j < words.length; j++) {
+    const w = words[j];
+    if (w === '-X' || w === '--request' || /^-method$/i.test(w)) { method = words[++j]; continue; }
+    if (/^-X./.test(w)) { method = w.slice(2); continue; }
+    if (/^--(request|method)=/i.test(w)) { method = w.split('=')[1]; continue; }
+    if (/^(-d|--data.*|--json|-F|--form.*|-T|--upload-file|--post-data.*|--body-data.*|-body)$/i.test(w) || /^--(data|json|form|post-data|body-data)/i.test(w)) data = true;
+  }
+  const m = String(method || (data ? 'POST' : 'GET')).toUpperCase();
+  if (m === 'GET' || m === 'HEAD') return [];
+  if (/"?visibility"?\s*[:=]\s*"?public/i.test(joined) || /"?private"?\s*[:=]\s*false/i.test(joined)) return [{ decision: 'deny', reason: DENY_PUBLIC }];
+  return [{ decision: 'ask', reason: `${baseName(words[0])} ${m}: writes to the GitHub API` }];
+}
+
+// Pattern scan for commands we cannot parse (command substitution, eval, Code Mode).
+function scanText(text) {
+  const out = [];
+  if (/\bgh\s+repo\s+(edit|create)\b[^\n]*(--visibility[= ]+public|--public)/i.test(text)) out.push({ decision: 'deny', reason: DENY_PUBLIC });
+  if (/\bgit\b[^\n]*\bpush\b/i.test(text)) out.push({ decision: 'ask', reason: 'the command contains a git push whose target could not be resolved' });
+  if (/\bgh\s+(pr|issue|release|gist)\s+(create|comment|edit|merge|close|reopen|review|delete|upload|ready|lock)\b/i.test(text)) out.push({ decision: 'ask', reason: 'the command contains a gh command that writes to GitHub' });
+  if (/\bgh\s+repo\s+(edit|delete|fork|rename|archive)\b/i.test(text)) out.push({ decision: 'ask', reason: 'the command contains a gh command that changes repository settings' });
+  if (/\bgh\s+api\b[^\n]*(\s-X\s*(POST|PATCH|PUT|DELETE)|--method[= ](POST|PATCH|PUT|DELETE)|\s-[fF]\s|--field|--input)/i.test(text)) out.push({ decision: 'ask', reason: 'the command writes to the GitHub API' });
+  if (/(api|uploads)\.github\.com/i.test(text) && /(-X\s*(POST|PATCH|PUT|DELETE)|method\s*[:=]?\s*['"]?(POST|PATCH|PUT|DELETE)|--data|\s-d\s)/i.test(text)) out.push({ decision: 'ask', reason: 'the command writes to the GitHub API' });
+  return out;
+}
+
+// Programs that only copy a heredoc to a file or to stdout.
+const PASSTHROUGH = new Set(['cat', 'tee']);
+
+// Which program ends up reading the heredoc of segment k: follow cat/tee through pipes.
+// null means the body is only written to a file or printed.
+function heredocReader(segs, k) {
+  for (let j = k; j < segs.length; j++) {
+    const name = baseName(stripPrefixes(tokenize(segs[j].text, false))[0] || '');
+    if (!PASSTHROUGH.has(name)) return name;
+    if (segs[j].sep !== '|') return null;
+  }
+  return null;
+}
+
+function analyzeHeredocs(segs, k, dir, ctx, depth) {
+  const results = [];
+  const reader = heredocReader(segs, k);
+  for (const doc of segs[k].heredocs) {
+    // An unquoted heredoc expands $(...) and `...` before any program sees it.
+    if (!doc.quoted) {
+      const subs = substitutions(doc.body);
+      if (subs.length) results.push(...scanText(subs.join('\n')));
+    }
+    if (!reader) continue;
+    if (SHELLS.has(reader) && reader !== 'cmd' && depth < 3) {
+      results.push(...analyzeCommand(doc.body, dir, ctx, /^(pwsh|powershell)$/.test(reader), depth + 1));
+    } else {
+      results.push(...scanText(doc.body));
+    }
+  }
+  return results;
+}
+
+function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
+  const results = [];
+  let dir = cwd;
+  const segs = parseSegments(command, !ps);
+  for (let k = 0; k < segs.length; k++) {
+    const seg = segs[k].text;
+    if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
+    const words = stripPrefixes(tokenize(seg, ps));
+    if (!words.length) continue;
+    const name = baseName(words[0]);
+    if (CD.has(name)) {
+      const target = words.slice(1).find((w) => !w.startsWith('-'));
+      dir = resolveDir(dir, target, ctx.home);
+      continue;
+    }
+    if (name === 'git') results.push(...handleGit(words, dir, ctx));
+    else if (name === 'gh') results.push(...handleGh(words, dir, ctx));
+    else if (HTTP.has(name)) results.push(...handleHttp(words));
+    else if (SHELLS.has(name) && depth < 3) {
+      const k = words.findIndex((w, idx) => idx > 0 && /^(-c|-command|\/c|\/k)$/i.test(w));
+      if (k > 0 && words[k + 1] !== undefined) {
+        const inner = words.slice(k + 1).join(' ');
+        results.push(...analyzeCommand(inner, dir, ctx, /^(pwsh|powershell)$/.test(name), depth + 1));
+        continue;
+      }
+    }
+    if (/\$\(|`/.test(seg) || name === 'eval') results.push(...scanText(seg));
+  }
+  return results;
+}
+
+function combine(results) {
+  const deny = results.filter((r) => r.decision === 'deny');
+  const ask = results.filter((r) => r.decision === 'ask');
+  if (deny.length) return { decision: 'deny', reason: DENY_PUBLIC };
+  if (ask.length) {
+    const details = [...new Set(ask.map((r) => r.reason))].join('; ');
+    return { decision: 'ask', reason: `GitHub guard: this step may change something public: ${details}. Do you approve?` };
+  }
+  return { decision: null, reason: '' };
+}
+
+const MCP_READ = /^(get|list|search|read|view|fetch|download|query)/i;
+const MCP_WRITE = /(create|update|merge|push|fork|comment|delete|review|close|reopen|edit|add|remove|request|assign|transfer|archive|publish|release|star|upload|submit|dismiss|lock|write|set)/i;
+
+function decide(input, deps) {
+  const ctx = makeCtx(deps);
+  const tool = String(input.tool_name || '');
+  const ti = input.tool_input || {};
+  const cwd = input.cwd || process.cwd();
+  if (tool === 'Bash' || tool === 'PowerShell') {
+    return combine(analyzeCommand(String(ti.command || ''), cwd, ctx, tool === 'PowerShell'));
+  }
+  if (tool === 'REPL') return combine(scanText(String(ti.code || '')));
+  if (tool.startsWith('mcp__') && /github/i.test(tool)) {
+    const action = tool.split('__').pop();
+    const body = JSON.stringify(ti);
+    if (/"visibility"\s*:\s*"public"/i.test(body) || /"private"\s*:\s*false/i.test(body)) return combine([{ decision: 'deny', reason: DENY_PUBLIC }]);
+    if (MCP_READ.test(action)) return combine([]);
+    if (MCP_WRITE.test(action)) return combine([{ decision: 'ask', reason: `${action} (GitHub tool)` }]);
+  }
+  return combine([]);
+}
+
+// ---------- entry point ----------
+
+function realRun(cmd, args) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10000, windowsHide: true });
+  return { code: r.status === null ? -1 : r.status, stdout: r.stdout || '' };
+}
+
+function main() {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (d) => { raw += d; });
+  process.stdin.on('end', () => {
+    let result;
+    try {
+      const input = JSON.parse(raw || '{}');
+      result = decide(input, { run: realRun, home: require('node:os').homedir() });
+    } catch (e) {
+      // Fail closed only when the call looks GitHub-related.
+      result = /\b(git|gh)\b|github/i.test(raw)
+        ? { decision: 'ask', reason: `GitHub guard failed (${e.message}); do you approve this step?` }
+        : { decision: null };
+    }
+    if (result.decision) {
+      process.stdout.write(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: result.decision,
+          permissionDecisionReason: result.reason,
+        },
+      }));
+    }
+    process.exit(0);
+  });
+}
+
+module.exports = { decide, splitSegments, tokenize, githubSlug };
+if (require.main === module) main();
