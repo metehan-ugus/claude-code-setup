@@ -1,11 +1,13 @@
 # claude-code-setup
 
+[![test](https://github.com/metehan-ugus/claude-code-setup/actions/workflows/test.yml/badge.svg)](https://github.com/metehan-ugus/claude-code-setup/actions/workflows/test.yml)
+
 A working Claude Code setup, cleaned up so others can read it and borrow what
 fits. It is not an installer and not a blank template: every file here comes
 from a setup that is used daily, with personal details replaced by placeholders.
 
-> Status: in progress. Sections marked **TODO** are filled in as the
-> [roadmap](ROADMAP.md) progresses.
+> Status: all parts are in place. Changes are listed in the
+> [changelog](CHANGELOG.md); what may come next is in the [roadmap](ROADMAP.md).
 
 ## What's inside
 
@@ -16,7 +18,7 @@ from a setup that is used daily, with personal details replaced by placeholders.
 | [Custom commands](skills/) | Three skills: a read-only daily brief, a portfolio workshop, and project setup and audits at the projects root | Done |
 | [Scheduled tasks](scheduled-tasks/) | Four daily task prompts (career radar, content radar, morning brief, evening wrap-up) that hand work to each other through page databases | Done |
 | [Architecture](docs/architecture.md) | How the tasks, pages, skills and hooks fit together across two machines, with diagrams | Done |
-| Mistakes log | Things that went wrong while building this, and the fixes | TODO |
+| [Mistakes log](docs/mistakes.md) | Seven things that went wrong while building and running this, how each was noticed and fixed | Done |
 
 ## Principles
 
@@ -45,8 +47,8 @@ Each piece exists because something went wrong, or nearly did, without it.
    lower layer adds and never contradicts. Procedures go into skills, which
    load only when used. See [`claude-md/`](claude-md/).
 7. **Mistakes are written down.** When the setup misbehaves, the fix and the
-   reason go into a log, so the same mistake is not made twice. **TODO**
-   (milestone 6).
+   reason go into a log, so the same mistake is not made twice. See
+   [`docs/mistakes.md`](docs/mistakes.md).
 8. **Automations prepare, people decide.** Scheduled tasks research, draft and
    summarise, but never send, publish or buy, and never write the owner's
    decisions. A suggested status change goes into a queue that the owner
@@ -95,7 +97,29 @@ follow the rules, not a sandbox.
 Read, don't install. Pick a piece, read its explanation, and copy what you need
 into your own `~/.claude/` or project folder.
 
-**TODO:** per-part adaptation notes.
+### Quick start
+
+```sh
+git clone https://github.com/metehan-ugus/claude-code-setup.git
+cd claude-code-setup
+npm test        # no install step: the hook and tests have no dependencies
+```
+
+Then take what fits:
+
+- **GitHub guard:** copy `hooks/github-guard.js` to `~/.claude/hooks/` and
+  merge [`hooks/settings.example.json`](hooks/settings.example.json) into
+  `~/.claude/settings.json` (details in [GitHub guard](#github-guard)). On
+  macOS, use full paths for `node` and `gh`; see
+  [mistake 3](docs/mistakes.md#3-the-hook-could-lose-node-and-gh-on-macos).
+- **CLAUDE.md layers:** start from the three files in [`claude-md/`](claude-md/)
+  and replace the placeholders (`<you>`, `<org>`, …) with your own rules.
+- **Skills:** copy a folder from [`skills/`](skills/) to `~/.claude/skills/`.
+  They expect page databases you will not have; the
+  [skills index](skills/README.md) says what to swap.
+- **Scheduled tasks:** the prompts in [`scheduled-tasks/`](scheduled-tasks/)
+  are templates; [their README](scheduled-tasks/README.md) explains the
+  conventions and how to adapt them.
 
 ## Requirements
 
@@ -115,6 +139,10 @@ end-to-end tests run the hook script the way Claude Code does, against real
 local git repos. Two end-to-end tests rely on a stand-in `gh` script and are
 skipped on Windows, where a script without an extension cannot be run by name.
 
+CI runs both commands on Ubuntu, Windows and macOS with Node 18 and 22
+([workflow](.github/workflows/test.yml)).
+
 ## License
 
-**TODO** (milestone 6).
+[MIT](LICENSE). Copy, change and reuse the pieces freely; keep the license
+notice in substantial copies.
