@@ -6,6 +6,9 @@ from a setup that is used daily, with personal details replaced by placeholders.
 
 > Status: all parts are in place. Changes are listed in the
 > [changelog](CHANGELOG.md); what may come next is in the [roadmap](ROADMAP.md).
+> This repo is the published copy. It was made from a private working repo
+> whose history was cleaned before release (see
+> [publishing](docs/publishing.md)); the working repo stays private.
 
 ## What's inside
 
@@ -138,8 +141,9 @@ local git repos. Two end-to-end tests rely on a stand-in `gh` script and are
 skipped on Windows, where a script without an extension cannot be run by name.
 
 A [CI workflow](.github/workflows/test.yml) is set up to run both commands on
-Ubuntu, Windows and macOS with Node 18 and 22. It has not had its first run
-yet; until then the full suite runs locally on Windows and macOS.
+Ubuntu, Windows and macOS with Node 18 and 22, on pushes, pull requests and
+by hand from the Actions tab. It has not had its first run yet; until then the
+full suite runs locally on Windows and macOS.
 
 ## License
 

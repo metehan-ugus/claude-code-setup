@@ -45,8 +45,9 @@ one architecture diagram shows how the pieces fit.
 
 ## 6. Mistakes log, secret scan, publishing
 Acceptance: gitleaks scan of the full history is clean; checklist is complete;
-owner decides on visibility. Split in two: 6a prepares content in this repo,
-6b moves it to a fresh repo with a clean history.
+owner decides on visibility. Split in two: 6a prepared the content in the
+private working repo, 6b made this repo from it with a cleaned history. The
+working repo stays private.
 See [`docs/publishing.md`](docs/publishing.md).
 
 ### 6a. Content and checks
@@ -62,11 +63,16 @@ See [`docs/publishing.md`](docs/publishing.md).
 - [x] Publishing checklist in `docs/publishing.md`
 
 ### 6b. Clean repo and release
-- [ ] Release prep: CHANGELOG `0.1.0` with date
-- [ ] Clean copy with one commit, authored with the GitHub noreply e-mail
-- [ ] Rename this repo (stays private) and create a new private repo with the
-  original name from the clean copy
-- [ ] Check the new repo (CI, README, license, commit e-mail) and tag `v0.1.0`
+- [x] CI can be started by hand (`workflow_dispatch`)
+- [x] Clean copy: full history rewritten with `git filter-repo` (private
+  section removed from `CLAUDE.md`, noreply e-mail, Conventional Commits);
+  final tree identical to the working repo
+- [x] Every commit scanned with the word search and gitleaks; tests and lint
+  pass on the final tree
+- [x] Release prep: CHANGELOG `0.1.0` with date, annotated tag `v0.1.0`
+- [ ] Rename the working repo (stays private) and create a new private repo
+  with the original name from the clean copy
+- [ ] Check the new repo (README, license, commit e-mail, tag)
 - [ ] Owner decides on visibility and flips it
 - [ ] First green CI run on all six jobs; CI badge back in the README
 

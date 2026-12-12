@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
+First public release. The history was copied from a private working repo and
+cleaned: private notes removed from `CLAUDE.md`, commits authored with a
+GitHub noreply address, early commit messages rewritten as Conventional
+Commits. The final tree is identical to the working repo's.
+
 ### Added
 
 - GitHub guard: a PreToolUse hook that denies making a repo public and asks
@@ -23,6 +30,7 @@ All notable changes to this project are recorded here. The format follows
 - Mistakes log with seven entries.
 - Lint script without dependencies (`node --check`, JSON parse,
   `.editorconfig` rules).
-- CI workflow for Ubuntu, Windows and macOS with Node 18 and 22.
+- CI workflow for Ubuntu, Windows and macOS with Node 18 and 22; it can also
+  be started by hand (`workflow_dispatch`).
 - MIT license.
 - Publishing checklist (`docs/publishing.md`).
