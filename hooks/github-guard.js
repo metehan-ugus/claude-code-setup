@@ -63,6 +63,10 @@ function parseSegments(cmd, heredocs = true) {
       else if (c === '\\' && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
       continue;
     }
+    if (!heredocs) {
+      const end = psHereStringEnd(cmd, i);
+      if (end !== -1) { cur += cmd.slice(i, end); i = end - 1; continue; }
+    }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
     if (c === '\\' && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
     if (heredocs && c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<' && cmd[i - 1] !== '<') {
@@ -94,6 +98,79 @@ function parseSegments(cmd, heredocs = true) {
 
 function splitSegments(cmd) {
   return parseSegments(cmd).map((s) => s.text);
+}
+
+// A PowerShell here-string starts with @' or @" at the end of a line and ends with '@ or "@
+// at the start of a line; quotes inside it are text. Returns the index after it, or -1.
+function psHereStringEnd(s, i) {
+  if (s[i] !== '@' || (s[i + 1] !== "'" && s[i + 1] !== '"')) return -1;
+  if (!/^[ \t]*\r?\n/.test(s.slice(i + 2))) return -1;
+  const close = new RegExp(`\\n${s[i + 1]}@`).exec(s.slice(i + 2));
+  return close ? i + 2 + close.index + close[0].length : s.length;
+}
+
+// Index of the ) that closes the $( at s[i]; s.length when it is not closed.
+function closingParen(s, i) {
+  let depth = 0;
+  for (let j = i + 1; j < s.length; j++) {
+    if (s[j] === '(') depth++;
+    else if (s[j] === ')' && --depth === 0) return j;
+  }
+  return s.length;
+}
+
+// What the shell itself will run in one simple command, with quoted text that is only data
+// left out. Bash: single quotes are literal; inside double quotes $(...) and `...` still run;
+// a backslash escapes. PowerShell: single quotes and @'...'@ are literal; inside double quotes
+// and @"..."@ $(...) runs; the backtick is the escape character, not a substitution.
+// Returns the text to scan and whether it contains a substitution.
+function executableText(seg, ps) {
+  const esc = ps ? '`' : '\\';
+  let text = '';
+  let subst = false;
+  const take = (inner) => { subst = true; text += `\n${inner}\n`; };
+  // Substitutions inside a double-quoted string (or @"..."@ body) from i to end.
+  const inDouble = (from, to) => {
+    for (let j = from; j < to; j++) {
+      if (seg[j] === esc) { j++; continue; }
+      if (seg[j] === '$' && seg[j + 1] === '(') { const e = closingParen(seg, j); take(seg.slice(j + 2, e)); j = e; continue; }
+      if (!ps && seg[j] === '`') {
+        const e = seg.indexOf('`', j + 1);
+        take(seg.slice(j + 1, e === -1 ? to : e));
+        j = e === -1 ? to : e;
+      }
+    }
+  };
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    if (c === esc) { i++; text += ' '; continue; }
+    if (ps) {
+      const end = psHereStringEnd(seg, i);
+      if (end !== -1) { if (seg[i + 1] === '"') inDouble(i + 2, end); text += ' '; i = end - 1; continue; }
+    }
+    if (c === "'") { const e = seg.indexOf("'", i + 1); i = e === -1 ? seg.length : e; text += ' '; continue; }
+    if (c === '"') {
+      let e = i + 1;
+      while (e < seg.length && seg[e] !== '"') {
+        if (seg[e] === esc) e++;
+        else if (seg[e] === '$' && seg[e + 1] === '(') e = closingParen(seg, e);
+        e++;
+      }
+      inDouble(i + 1, Math.min(e, seg.length));
+      text += ' ';
+      i = e;
+      continue;
+    }
+    if (c === '$' && seg[i + 1] === '(') { const e = closingParen(seg, i); take(seg.slice(i + 2, e)); i = e; continue; }
+    if (!ps && c === '`') {
+      const e = seg.indexOf('`', i + 1);
+      take(seg.slice(i + 1, e === -1 ? seg.length : e));
+      i = e === -1 ? seg.length : e;
+      continue;
+    }
+    text += c;
+  }
+  return { text, subst };
 }
 
 // The text of each $(...) and `...` in a string: what an unquoted heredoc would run.
@@ -134,6 +211,10 @@ function tokenize(seg, ps) {
       if (!ps && c === '\\' && quote === '"' && i + 1 < seg.length && '"\\$`'.includes(seg[i + 1])) { cur += seg[++i]; continue; }
       cur += c;
       continue;
+    }
+    if (ps) {
+      const end = psHereStringEnd(seg, i);
+      if (end !== -1) { cur += seg.slice(i + 2, end - 2).replace(/^[ \t]*\r?\n|\r?\n$/g, ''); has = true; i = end - 1; continue; }
     }
     if (c === "'" || c === '"') { quote = c; has = true; continue; }
     if (!ps && c === '\\' && i + 1 < seg.length) { cur += seg[++i]; has = true; continue; }
@@ -492,11 +573,28 @@ const PASSTHROUGH = new Set(['cat', 'tee']);
 // null means the body is only written to a file or printed.
 function heredocReader(segs, k) {
   for (let j = k; j < segs.length; j++) {
-    const name = baseName(stripPrefixes(tokenize(segs[j].text, false))[0] || '');
-    if (!PASSTHROUGH.has(name)) return name;
+    const words = stripPrefixes(tokenize(segs[j].text, false));
+    const name = baseName(words[0] || '');
+    if (!PASSTHROUGH.has(name)) return { name, words };
     if (segs[j].sep !== '|') return null;
   }
   return null;
+}
+
+// The git subcommand and its arguments, past global options such as -C <dir>.
+function gitSubcommand(words) {
+  let i = 1;
+  while (i < words.length && words[i].startsWith('-')) {
+    i += ['-C', '-c', '--git-dir', '--work-tree', '--namespace'].includes(words[i]) ? 2 : 1;
+  }
+  return { sub: words[i], args: words.slice(i + 1) };
+}
+
+// `git commit -F -` and `git tag -F -` read a message from stdin: text, never run.
+function readsMessageFromStdin(words) {
+  const { sub, args } = gitSubcommand(words);
+  if (sub !== 'commit' && sub !== 'tag') return false;
+  return flagValue(args, ['--file', '-F']) === '-';
 }
 
 function analyzeHeredocs(segs, k, dir, ctx, depth) {
@@ -509,8 +607,10 @@ function analyzeHeredocs(segs, k, dir, ctx, depth) {
       if (subs.length) results.push(...scanText(subs.join('\n')));
     }
     if (!reader) continue;
-    if (SHELLS.has(reader) && reader !== 'cmd' && depth < 3) {
-      results.push(...analyzeCommand(doc.body, dir, ctx, /^(pwsh|powershell)$/.test(reader), depth + 1));
+    if (reader.name === 'git' && readsMessageFromStdin(reader.words)) continue;
+    const name = reader.name;
+    if (SHELLS.has(name) && name !== 'cmd' && depth < 3) {
+      results.push(...analyzeCommand(doc.body, dir, ctx, /^(pwsh|powershell)$/.test(name), depth + 1));
     } else {
       results.push(...scanText(doc.body));
     }
@@ -569,7 +669,11 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
       const inner = shellInner(name, words, dir, ctx, depth);
       if (inner) { results.push(...inner); continue; }
     }
-    if (/\$\(|`/.test(seg) || name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
+    if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
+    else {
+      const ex = executableText(seg, ps);
+      if (ex.subst) results.push(...scanText(ex.text));
+    }
   }
   return results;
 }

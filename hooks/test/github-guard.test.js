@@ -369,3 +369,48 @@ test('looks inside pwsh -EncodedCommand and abbreviated -Command', () => {
   assert.equal(bash('pwsh -enc not-base64!', '/work/priv'), 'ask');
   assert.equal(bash('pwsh -Comm "git push origin main"', '/work/pub'), 'ask');
 });
+
+// --- Commit messages are data; what the shell runs inside them is not ---
+const RISKY_MESSAGE = 'fix: deny gh repo edit --visibility public\n\nAlso `git push` and $(git push origin main) as text.';
+test('a quoted heredoc given to git commit -F - is data', () => {
+  for (const op of ['git commit -F -', 'git commit -q -F-', 'git commit --file=-', 'git commit --file -', 'git -C /work/priv commit -F -', 'git tag -a v1 -F -']) {
+    assert.equal(bash(`${op} <<'EOF'\n${RISKY_MESSAGE}\nEOF`, '/work/pub'), null, op);
+  }
+  assert.equal(bash(`cat <<'EOF' | git commit -F -\n${RISKY_MESSAGE}\nEOF`, '/work/pub'), null);
+});
+test('an unquoted heredoc given to git commit still runs its substitutions', () => {
+  assert.equal(bash('git commit -F - <<EOF\nlog: $(git push origin main)\nEOF', '/work/pub'), 'ask');
+  assert.equal(bash('git commit -F - <<EOF\nfix: deny gh repo edit --visibility public\nEOF', '/work/pub'), null);
+});
+test('a heredoc given to other git commands stays cautious', () => {
+  assert.equal(bash("git hash-object --stdin <<'EOF'\ngh repo edit --visibility public\nEOF"), 'deny');
+  assert.equal(bash("git commit -F notes.txt <<'EOF'\ngh repo edit --visibility public\nEOF"), 'deny');
+});
+test('a single-quoted git commit -m is data in Bash', () => {
+  assert.equal(bash("git commit -m 'see `gh repo edit --visibility public` and $(git push origin main)'", '/work/pub'), null);
+});
+test('a double-quoted git commit -m runs $(...) and backticks in Bash', () => {
+  assert.equal(bash('git commit -m "log: $(git push origin main)"', '/work/pub'), 'ask');
+  assert.equal(bash('git commit -m "log: `git push origin main`"', '/work/pub'), 'ask');
+  assert.equal(bash('git commit -m "mentions \\`git push\\` as text"', '/work/pub'), null);
+  assert.equal(bash('git commit -m "fix: deny gh repo edit --visibility public"', '/work/pub'), null);
+});
+test('PowerShell: single quotes are data, $() in double quotes runs, backtick escapes', () => {
+  assert.equal(pwsh("git commit -m 'see $(git push origin main)'", '/work/pub'), null);
+  assert.equal(pwsh('git commit -m "log: $(git push origin main)"', '/work/pub'), 'ask');
+  assert.equal(pwsh('git commit -m "mentions ``gh repo edit --visibility public`` here"', '/work/pub'), null);
+  assert.equal(pwsh('git commit -m "escaped `$(git push origin main)"', '/work/pub'), null);
+});
+test('PowerShell here-strings: @\'...\'@ is data, @"..."@ runs $()', () => {
+  const single = "@'\nit's about gh repo edit --visibility public\ngit push origin main\n'@ | git commit -F -";
+  assert.equal(pwsh(single, '/work/pub'), null);
+  const dbl = '@"\nlog: $(git push origin main)\n"@ | git commit -F -';
+  assert.equal(pwsh(dbl, '/work/pub'), 'ask');
+});
+test('eval and real substitutions are still scanned', () => {
+  assert.equal(bash("eval 'git push origin main'", '/work/priv'), 'ask');
+  assert.equal(bash('git push $(echo origin) main', '/work/priv'), 'ask');
+  assert.equal(pwsh('Write-Output $(git push origin main)', '/work/priv'), 'ask');
+  assert.equal(pwsh("Invoke-Expression 'git push origin main'", '/work/priv'), 'ask');
+  assert.equal(pwsh("iex 'git push origin main'", '/work/priv'), 'ask');
+});
