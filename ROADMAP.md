@@ -4,18 +4,21 @@
 Acceptance: repo exists (private), README explains what this is and how to read
 it, CLAUDE.md states the generalization rules.
 - [x] .gitignore, .gitattributes, CLAUDE.md, ROADMAP.md, README skeleton
-- [ ] README: "Principles" section (why each piece exists, what it guards against)
+- [x] README: "Principles" section (why each piece exists, what it guards against)
 - [ ] Decide license (deferred to milestone 6 if unsure)
 
 ## 2. GitHub guard with tests
 Acceptance: `hooks/github-guard.js` runs on Node 18+ with no dependencies;
 `node --test` passes on Windows and macOS; every block/allow rule has a test.
-- [ ] Copy hook from the live setup and strip personal data
-- [ ] Port the existing test suite to `node:test`
-- [ ] Add `package.json` with `test` script (no dependencies)
-- [ ] Choose lint/format approach and record it in CLAUDE.md
-- [ ] Example `settings.json` snippet that wires the hook
-- [ ] README section: what the guard blocks and why
+- [x] Copy hook from the live setup and strip personal data (messages in English, no names)
+- [x] Port the existing test suite to `node:test` (real names replaced with placeholders)
+- [x] Add `package.json` with `test` script (no dependencies)
+- [x] Choose lint/format approach and record it in CLAUDE.md
+- [x] Example `settings.json` snippet that wires the hook
+- [x] README section: what the guard blocks and why
+- [x] Heredoc bodies written by `cat`/`tee` are data; bodies fed to a shell are
+  analysed; bodies fed to other programs stay cautious (tests first)
+- [ ] Update the installed copies of the hook from this repo (owner decides when)
 
 ## 3. Layered CLAUDE.md
 Acceptance: a root example and at least one project example that show how the
@@ -46,6 +49,9 @@ owner decides on visibility.
 - [ ] Grep for personal names, client names, hostnames, user paths
 - [ ] Remove the "Private context" section from CLAUDE.md
 - [ ] Choose and add a license
+- [ ] Squash the git history into one clean commit before going public, because
+  the "Private context" section stays in older commits (owner decides)
+- [ ] Decide whether commits use the GitHub noreply e-mail as author (owner decides)
 - [ ] Publishing checklist in `docs/` completed; owner flips visibility
 
 ## 7. Sub-agent example (optional)

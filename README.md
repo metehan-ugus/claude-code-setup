@@ -4,23 +4,84 @@ A working Claude Code setup, cleaned up so others can read it and borrow what
 fits. It is not an installer and not a blank template: every file here comes
 from a setup that is used daily, with personal details replaced by placeholders.
 
-> Status: skeleton. Sections marked **TODO** are filled in as the
+> Status: in progress. Sections marked **TODO** are filled in as the
 > [roadmap](ROADMAP.md) progresses.
 
 ## What's inside
 
 | Part | What it is | Status |
 |---|---|---|
-| GitHub guard | A PreToolUse hook that stops risky GitHub actions (public pushes, visibility changes, …) until a human confirms, with tests | TODO |
+| [GitHub guard](#github-guard) | A PreToolUse hook that stops risky GitHub actions (public pushes, visibility changes, …) until a human confirms, with tests | Done |
 | Layered CLAUDE.md | A root file shared by all projects plus per-project files | TODO |
 | Custom commands | Skills for project setup, audits and daily routines | TODO |
 | Scheduled tasks | Templates for recurring jobs | TODO |
 | Architecture | How the pieces fit together across two machines | TODO |
 | Mistakes log | Things that went wrong while building this, and the fixes | TODO |
 
-## Why
+## Principles
 
-**TODO:** the problem this setup solves and the principles behind it.
+Each piece exists because something went wrong, or nearly did, without it.
+
+1. **Hard limits live in code, not in prompts.** A line in CLAUDE.md such as
+   "never make a repo public" is a request the model usually follows. A hook
+   runs before every tool call and holds in every permission mode, including
+   `bypassPermissions`. Rules whose failure cannot be undone (publishing,
+   deleting) go into a hook; style and habits stay in CLAUDE.md.
+2. **Ask, don't block, when a human can decide.** The guard denies only the
+   one action that should never be automated (making a repo public). Everything
+   else that touches public content becomes a confirmation prompt, so normal
+   work keeps moving.
+3. **Private work stays frictionless.** Pushes to private repos, reads and
+   local commands pass silently. A guard that prompts all day gets switched off.
+4. **Fail closed, but only where it matters.** If the guard cannot tell whether
+   a repo is public, or crashes on input that mentions git or GitHub, it asks.
+   On unrelated input it stays quiet.
+5. **Every rule has a test.** The guard parses shell commands, which is easy to
+   get subtly wrong. Each behaviour is pinned by a test that runs on Windows and
+   macOS.
+6. **Instructions are layered.** Shared rules sit in one root file; each project
+   adds only what is specific to it. **TODO** (milestone 3).
+7. **Mistakes are written down.** When the setup misbehaves, the fix and the
+   reason go into a log, so the same mistake is not made twice. **TODO**
+   (milestone 6).
+
+## GitHub guard
+
+[`hooks/github-guard.js`](hooks/github-guard.js) is a Claude Code
+[PreToolUse hook](https://code.claude.com/docs/en/hooks). Claude
+Code sends it each `Bash`, `PowerShell`, `REPL` and GitHub MCP tool call as
+JSON on stdin; the hook answers with `deny`, `ask`, or nothing.
+
+| Decision | When |
+|---|---|
+| **deny** | Making a repo public: `gh repo edit --visibility public`, `gh repo create --public`, or the same through `gh api`, `curl` or a GitHub MCP tool. Only the repository owner does this. |
+| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release` writes when origin or upstream is public, gists, forks, repo deletes and renames, `gh api` and `curl` writes to the GitHub API, GraphQL mutations, GitHub MCP write tools. |
+| nothing | Reads, private repos, non-GitHub remotes, everything else. |
+
+How it works:
+
+- It splits the command into simple commands on `;`, `&&`, `|` and newlines,
+  respecting quotes, and follows `cd`, `git -C`, `bash -c` and `pwsh -Command`.
+- For `git push` it resolves the real target: an explicit URL, the named remote,
+  or the default push remote (`branch.<name>.pushRemote`, `remote.pushDefault`,
+  `branch.<name>.remote`, then `origin`). It then asks `gh repo view` for the
+  repo's visibility and caches the answer for the call.
+- Heredocs are data unless something runs them. A body written to a file with
+  `cat` or `tee` is skipped. A body fed to `bash`, `sh`, `zsh`, `pwsh` or
+  `powershell` is analysed as commands. A body fed to any other program (`node`,
+  `python`, …) is scanned for risky patterns. In an unquoted heredoc,
+  `$(...)` and backticks are still checked, because the shell runs them.
+- Commands it cannot parse (command substitution, `eval`, REPL code) are scanned
+  with patterns and lean towards asking.
+
+To use it, copy `github-guard.js` to `~/.claude/hooks/` and merge
+[`hooks/settings.example.json`](hooks/settings.example.json) into
+`~/.claude/settings.json`, replacing `<home>` with your home directory. It
+needs `git` and an authenticated `gh` on `PATH`.
+
+Limits: it reads command text, so a determined script can still reach GitHub in
+ways it does not recognise. It is a seatbelt for an assistant that is trying to
+follow the rules, not a sandbox.
 
 ## How to use it
 
@@ -37,7 +98,15 @@ into your own `~/.claude/` or project folder.
 
 ## Running the tests
 
-**TODO** (milestone 2).
+```sh
+npm test        # node --test: unit tests and end-to-end tests of the hook
+npm run lint    # syntax, JSON and .editorconfig checks
+```
+
+The unit tests run the guard against a fake set of repos and remotes. The
+end-to-end tests run the hook script the way Claude Code does, against real
+local git repos. Two end-to-end tests rely on a stand-in `gh` script and are
+skipped on Windows, where a script without an extension cannot be run by name.
 
 ## License
 
