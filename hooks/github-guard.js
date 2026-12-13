@@ -347,6 +347,9 @@ function stripPrefixes(words) {
     const w = words[i];
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
     if (KEYWORDS.has(w)) { i++; continue; }
+    // A function definition: its body runs when the function is called.
+    if (w === 'function') { i += 2; continue; }
+    if (/^[A-Za-z_][\w.:-]*\(\)\{?$/.test(w)) { i++; continue; }
     const name = baseName(w);
     if (WRAPPERS.has(name)) {
       const spec = WRAPPER_ARGS[name] || { values: [] };
@@ -782,6 +785,9 @@ function readsMessageFromStdin(words) {
   return flagValue(args, ['--file', '-F']) === '-';
 }
 
+// A request body that makes a repository public (REST JSON or a GraphQL mutation).
+const PUBLIC_BODY = [/"?visibility"?\s*[:=]\s*"?public/i, /"?private"?\s*[:=]\s*false/i];
+
 function analyzeHeredocs(segs, k, dir, ctx, depth) {
   const results = [];
   const reader = heredocReader(segs, k);
@@ -792,6 +798,10 @@ function analyzeHeredocs(segs, k, dir, ctx, depth) {
       if (subs.length) results.push(...scanText(subs.join('\n')));
     }
     if (!reader) continue;
+    // A request body read from the heredoc (`gh api --input -`, `-F query=@-`, curl -d @-).
+    if ((reader.name === 'gh' || HTTP.has(reader.name)) && PUBLIC_BODY.some((re) => re.test(doc.body))) {
+      results.push({ decision: 'deny', reason: DENY_PUBLIC });
+    }
     if (reader.name === 'git' && reader.direct && readsMessageFromStdin(reader.words)) continue;
     const name = reader.name;
     if (SHELLS.has(name) && name !== 'cmd' && depth < 3) {
@@ -866,13 +876,34 @@ function shellInner(name, words, dir, ctx, depth) {
 // them in a pipe runs.
 const PRINTERS = new Set(['echo', 'printf', 'write-output', 'write-host', 'write']);
 
+// The text before an unquoted # comment: a ( or ) in a comment opens or closes nothing.
+function stripComment(text) {
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') { i++; continue; }
+    if (c === "'" || c === '"') {
+      let e = i + 1;
+      while (e < text.length && text[e] !== c) e += c === '"' && text[e] === '\\' ? 2 : 1;
+      i = e;
+      continue;
+    }
+    if (c === '#' && (i === 0 || /[\s;&|(]/.test(text[i - 1]))) return text.slice(0, i);
+  }
+  return text;
+}
+
 function openers(text) {
-  const m = /^(?:[({]\s*)+/.exec(text);
+  const m = /^(?:[({]\s*)+/.exec(stripComment(text));
   return m ? m[0].replace(/\s/g, '').length : 0;
 }
 function closers(text) {
-  const m = /(?:\s*[)}])+$/.exec(text);
-  return m ? m[0].replace(/\s/g, '').length : 0;
+  const t = stripComment(text);
+  let n = 0;
+  for (let i = t.length - 1; i >= 0; i--) {
+    if (t[i] === ')' || t[i] === '}') n++;
+    else if (!/\s/.test(t[i])) break;
+  }
+  return n;
 }
 
 // The segments of the subshell or group `( … )` / `{ … }` that ends at segment j, or [segs[j]].
@@ -891,7 +922,28 @@ function groupEndingAt(segs, j) {
 function pipeSource(segs, k) {
   const j = k - 1;
   if (j < 0 || segs[j].sep !== '|') return null;
-  return groupEndingAt(segs, j);
+  const src = groupEndingAt(segs, j);
+  // `… | cat | sh` and `… | tee log | sh` pass on what the command before them prints.
+  if (src.length === 1 && !src[0].heredocs.length) {
+    const words = stripPrefixes(tokenize(src[0].text, false));
+    const head = baseName(words[0] || '');
+    if (head === 'tee' || (head === 'cat' && words.length === 1)) {
+      const up = pipeSource(segs, j);
+      if (up) return [...up, ...src];
+    }
+  }
+  return src;
+}
+
+// Whether an earlier part of the pipeline that ends at segment k prints known text (echo,
+// printf, a heredoc) that a later program transforms: `echo … | base64 -d | sh`.
+function pipeFedByData(segs, k, sources) {
+  for (let i = k - 1; i >= 0 && segs[i].sep === '|'; i--) {
+    if (sources.includes(segs[i])) continue;
+    const head = baseName(stripPrefixes(tokenize(segs[i].text, false))[0] || '');
+    if (PRINTERS.has(head) || segs[i].heredocs.length) return true;
+  }
+  return false;
 }
 
 // What the producers in a pipe or a redirection print, as far as the guard can tell: the
@@ -942,7 +994,7 @@ function redirectTargets(text, op) {
   const out = [];
   for (let m; (m = re.exec(blank));) {
     const word = tokenize(text.slice(m.index + m[0].length), false)[0];
-    if (word && !word.startsWith('/dev/')) out.push(word);
+    if (word && !word.startsWith('/dev/')) out.push({ word, append: m[0].includes('>>') });
   }
   return out;
 }
@@ -962,7 +1014,8 @@ function scriptOf(name, words, seg, ps) {
       if (!pwshLike && /^[-+]/.test(w)) { if (/^[-+][oO]$/.test(w)) k++; continue; }
       return w;
     }
-    return redirectTargets(seg, '<')[0] || null;
+    const input = redirectTargets(seg, '<')[0];
+    return input ? input.word : null;
   }
   if (name === 'source' || (!ps && name === '.')) return words[1] || null;
   if (/[\\/]/.test(words[0]) || /\.(sh|bash|ps1)$/i.test(words[0])) return words[0];
@@ -994,14 +1047,32 @@ function recordWrites(segs, k, ps, written, dir, home, readWritten) {
   const words = stripPrefixes(tokenize(seg.text, ps));
   const head = baseName(words[0] || '');
   const targets = redirectTargets(seg.text, '>');
-  if (head === 'tee') targets.push(...words.slice(1).filter((w) => !w.startsWith('-')));
+  if (head === 'tee') {
+    const append = words.includes('-a') || words.includes('--append');
+    targets.push(...words.slice(1).filter((w) => !w.startsWith('-')).map((word) => ({ word, append })));
+  }
   if (!targets.length) return;
   // A writer that only passes its input on (cat, tee) writes what the pipe before it prints.
   let sources = groupEndingAt(segs, k);
   const piped = (head === 'cat' || head === 'tee') && pipeSource(segs, k);
   if (piped) sources = [...piped, ...sources];
   const printed = printedText(sources, ps, readWritten);
-  for (const t of targets) written.set(resolveDir(dir, t, home), { text: printed.text, known: printed.known });
+  for (const t of targets) {
+    const key = resolveDir(dir, t.word, home);
+    const before = written.get(key);
+    // `>>` adds to the file: keep what was there. A file this command did not write may
+    // already hold anything.
+    if (t.append) {
+      written.set(key, before
+        ? { text: `${before.text}\n${printed.text}`, known: before.known && printed.known }
+        : { text: printed.text, known: false });
+    } else written.set(key, { text: printed.text, known: printed.known });
+  }
+}
+
+// A directory that git and gh cannot resolve, so the push target counts as unknown.
+function unknownDir(dir) {
+  return path.join(dir, '?unknown directory?');
 }
 
 function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
@@ -1021,8 +1092,9 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
     for (; pendingCloses > 0; pendingCloses--) if (subshells.length) dir = subshells.pop();
     if (!ps) {
       // Leading ( open subshells even when the same segment closes them: `(cd x); git push`.
-      const lead = /^(?:\(\s*)*/.exec(seg)[0];
-      const b = parenBalance(seg.slice(lead.length));
+      const code = stripComment(seg);
+      const lead = /^(?:\(\s*)*/.exec(code)[0];
+      const b = parenBalance(code.slice(lead.length));
       const opens = lead.replace(/\s/g, '').length + b.opens;
       for (let n = 0; n < opens; n++) subshells.push(dir);
       pendingCloses = b.closes;
@@ -1035,8 +1107,10 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
     if (CD.has(name) || POPD.has(name)) {
       const target = words.slice(1).find((w) => !w.startsWith('-') || w === '-');
       const before = dir;
-      if (POPD.has(name)) { if (pushed.length) dir = pushed.pop(); }
-      else if (target === '-') { if (prevDir !== null) dir = prevDir; }
+      // With nothing to go back to, the directory comes from the shell's state, which the
+      // guard cannot see: an unknown directory makes a later push ask.
+      if (POPD.has(name)) dir = pushed.length ? pushed.pop() : unknownDir(dir);
+      else if (target === '-') dir = prevDir !== null ? prevDir : unknownDir(dir);
       else if (/^(pushd|push-location)$/.test(name)) {
         if (target) { pushed.push(dir); dir = resolveDir(dir, target, ctx.home); }
         else if (pushed.length) { const top = pushed.pop(); pushed.push(dir); dir = top; }
@@ -1049,7 +1123,8 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
     else if (HTTP.has(name)) results.push(...handleHttp(words));
     else if (SHELLS.has(name) && depth < 3) {
       const inner = shellInner(name, words, dir, ctx, depth);
-      if (inner) { results.push(...inner); continue; }
+      // `… | pwsh -Command -` reads its command from the pipe, so go on to the pipe below.
+      if (inner) { results.push(...inner); if (!pipeSource(segs, k)) continue; }
     }
     // A shell (or iex) reading a pipe runs what the commands before it print.
     const pipeRunner = (SHELLS.has(name) && name !== 'cmd') || (ps && EXPRESSION_RUNNERS.has(name) && words.length === 1);
@@ -1058,6 +1133,7 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
       const innerPs = ps ? !SHELLS.has(name) || /^(pwsh|powershell)$/.test(name) : /^(pwsh|powershell)$/.test(name);
       const printed = printedText(sources, ps, readWritten);
       results.push(...analyzeCommand(printed.text, dir, ctx, innerPs, depth + 1));
+      if (!printed.known && pipeFedByData(segs, k, sources)) results.push({ decision: 'ask', reason: 'text is transformed before a shell runs it' });
       if (printed.unseen) results.push({ decision: 'ask', reason: 'a shell runs a file this command wrote, and the guard cannot see its content' });
     }
     const script = depth < 3 ? scriptOf(name, words, seg, ps) : null;

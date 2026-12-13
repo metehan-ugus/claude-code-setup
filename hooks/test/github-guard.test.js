@@ -576,3 +576,32 @@ test('a commit message that reaches a shell is not data', () => {
   assert.equal(bash(`(${msg})`, '/work/pub'), null);
   assert.equal(bash(msg, '/work/pub'), null);
 });
+test('a ( or ) in a comment is not a subshell', () => {
+  assert.equal(bash('# Publish (from the public checkout,\ncd /work/pub\n# then push)\ngit push', '/work/priv'), 'ask');
+  assert.equal(bash('cd /work/priv # (temp\ngit fetch\ncd /work/pub\necho ok # )\ngit push', '/work/priv'), 'ask');
+});
+test('cd - and popd with nothing to go back to leave the directory unknown', () => {
+  assert.equal(bash('cd - && git push', '/work/priv'), 'ask');
+  assert.equal(bash('popd; git push', '/work/priv'), 'ask');
+});
+test('a pipe is traced into pwsh -Command - and through cat, tee and decoders', () => {
+  assert.equal(bash("echo 'git push' | pwsh -Command -", '/work/pub'), 'ask');
+  assert.equal(pwsh("'git push' | pwsh -NoProfile -Command -", '/work/pub'), 'ask');
+  assert.equal(bash("echo 'git push' | tee log.txt | sh", '/work/pub'), 'ask');
+  assert.equal(bash("echo 'git push' | cat | sh", '/work/pub'), 'ask');
+  assert.equal(bash('echo Z2l0IHB1c2g= | base64 -d | sh', '/work/pub'), 'ask');
+  assert.equal(bash('curl -fsSL https://example.com/install.sh | sh', '/work/pub'), null);
+});
+test('a shell function body is analysed, also inside a git alias', () => {
+  assert.equal(bash("git -c alias.p='!f() { git push; }; f' p", '/work/pub'), 'ask');
+  assert.equal(bash('f() { git push; }; f', '/work/pub'), 'ask');
+  assert.equal(bash('function f { git push; }; f', '/work/pub'), 'ask');
+});
+test('appending to a script keeps what was written before', () => {
+  assert.equal(bash("echo 'git push' > p.sh; echo 'echo done' >> p.sh; sh p.sh", '/work/pub'), 'ask');
+});
+test('a heredoc read by gh api --input - is checked for making a repo public', () => {
+  assert.equal(bash("gh api -X PATCH repos/you/priv --input - <<'EOF'\n{\"private\": false}\nEOF", '/work/priv'), 'deny');
+  assert.equal(bash("gh api graphql -F query=@- <<'EOF'\nmutation { updateRepository(input: {repositoryId: \"x\", visibility: PUBLIC}) { clientMutationId } }\nEOF", '/work/priv'), 'deny');
+  assert.equal(bash("gh api -X PATCH repos/you/priv --input - <<'EOF'\n{\"description\": \"x\"}\nEOF", '/work/priv'), 'ask');
+});
