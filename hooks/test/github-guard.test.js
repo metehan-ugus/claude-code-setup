@@ -499,3 +499,26 @@ test('a command behind timeout, nice -n, xargs, env -u and sudo -u is still a co
   assert.equal(bash('sudo -u builder git push', '/work/pub'), 'ask');
   assert.equal(bash('timeout 10 git push', '/work/priv'), null);
 });
+test('text piped into a shell runs', () => {
+  assert.equal(bash("echo 'git push' | bash", '/work/pub'), 'ask');
+  assert.equal(bash("printf 'cd /work/pub\\ngit push\\n' | sh", '/work/priv'), 'ask');
+  assert.equal(bash("echo 'gh repo edit --visibility public' | bash", '/work/priv'), 'deny');
+  assert.equal(bash("echo 'git status' | bash", '/work/pub'), null);
+});
+test('bash -c reads past -- and other options to its command string', () => {
+  assert.equal(bash("bash -c -- 'git push'", '/work/pub'), 'ask');
+  assert.equal(bash("bash -e -c -- 'git push'", '/work/pub'), 'ask');
+  assert.equal(bash("bash -o pipefail -c 'git push'", '/work/pub'), 'ask');
+});
+test('a git alias given with -c runs what it stands for', () => {
+  assert.equal(bash("git -c alias.x='!git push' x", '/work/pub'), 'ask');
+  assert.equal(bash('git -c alias.p=push p', '/work/pub'), 'ask');
+  assert.equal(bash('git -c alias.p=push p origin main', '/work/priv'), null);
+  assert.equal(bash("git -c alias.x='!gh repo edit --visibility public' x", '/work/priv'), 'deny');
+});
+test('PowerShell: a string piped into iex runs', () => {
+  assert.equal(pwsh('"git push" | iex', '/work/pub'), 'ask');
+  assert.equal(pwsh("'git push' | Invoke-Expression", '/work/pub'), 'ask');
+  assert.equal(pwsh("Write-Output 'gh repo edit --visibility public' | iex", '/work/priv'), 'deny');
+  assert.equal(pwsh('"git status" | iex', '/work/pub'), null);
+});

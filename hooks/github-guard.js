@@ -443,14 +443,29 @@ function checkSlug(ctx, slug, what) {
 
 // ---------- per-command handlers ----------
 
-function handleGit(words, cwd, ctx) {
+function handleGit(words, cwd, ctx, depth = 0) {
   let i = 1;
   let dir = cwd;
+  const aliases = new Map();
   while (i < words.length && words[i].startsWith('-')) {
     const w = words[i];
     if (w === '-C') { dir = resolveDir(dir, words[i + 1], ctx.home); i += 2; continue; }
-    if (w === '-c' || w === '--git-dir' || w === '--work-tree' || w === '--namespace') { i += 2; continue; }
+    if (w === '-c') {
+      const m = /^alias\.([^=]+)=(.*)$/is.exec(words[i + 1] || '');
+      if (m) aliases.set(m[1].toLowerCase(), m[2]);
+      i += 2;
+      continue;
+    }
+    if (w === '--git-dir' || w === '--work-tree' || w === '--namespace') { i += 2; continue; }
     i++;
+  }
+  // `git -c alias.x='!git push' x`: an alias given on the command line. A value that starts
+  // with ! is a shell command; any other value stands for a git subcommand and its arguments.
+  const alias = words[i] === undefined ? undefined : aliases.get(words[i].toLowerCase());
+  if (alias !== undefined && depth < 3) {
+    const rest = words.slice(i + 1);
+    if (alias.startsWith('!')) return analyzeCommand([alias.slice(1), ...rest].join(' '), dir, ctx, false, depth + 1);
+    return handleGit(['git', ...alias.split(/\s+/).filter(Boolean), ...rest], dir, ctx, depth + 1);
   }
   if (words[i] !== 'push') return [];
   const args = words.slice(i + 1);
@@ -769,7 +784,18 @@ function shellInner(name, words, dir, ctx, depth) {
       return analyzeCommand(Buffer.from(b64, 'base64').toString('utf16le'), dir, ctx, true, depth + 1);
     }
     const isCommand = ps ? isPsCommandFlag(w) : name === 'cmd' ? CMD_COMMAND.test(w) : SH_COMMAND.test(w);
-    if (isCommand) return analyzeCommand(words.slice(k + 1).join(' '), dir, ctx, ps, depth + 1);
+    if (isCommand) {
+      let s = k + 1;
+      // sh-family shells read options after -c too (`bash -c -- 'cmd'`, `bash -c -e 'cmd'`);
+      // the command string is the first word that is not one.
+      if (!ps && name !== 'cmd') {
+        while (s < words.length && /^[-+]/.test(words[s])) {
+          if (words[s] === '--') { s++; break; }
+          s += /^[-+][oO]$/.test(words[s]) ? 2 : 1;
+        }
+      }
+      return analyzeCommand(words.slice(s).join(' '), dir, ctx, ps, depth + 1);
+    }
     if (ps && PS_FILE.test(w)) return null;
   }
   if (name === 'powershell') {
@@ -780,6 +806,55 @@ function shellInner(name, words, dir, ctx, depth) {
     }
   }
   return null;
+}
+
+// Programs whose output is their arguments: what they print is what a shell after
+// them in a pipe runs.
+const PRINTERS = new Set(['echo', 'printf', 'write-output', 'write-host', 'write']);
+
+function openers(text) {
+  const m = /^(?:[({]\s*)+/.exec(text);
+  return m ? m[0].replace(/\s/g, '').length : 0;
+}
+function closers(text) {
+  const m = /(?:\s*[)}])+$/.exec(text);
+  return m ? m[0].replace(/\s/g, '').length : 0;
+}
+
+// The segments whose output segment k reads through a pipe: the one before it, or the whole
+// subshell or group `( … ) | sh` that ends there. null when segment k is not piped into.
+function pipeSource(segs, k) {
+  const j = k - 1;
+  if (j < 0 || segs[j].sep !== '|') return null;
+  let depth = 0;
+  for (let i = j; i >= 0; i--) {
+    if (i < j && segs[i].sep === '|' && depth <= 0) break;
+    depth += closers(segs[i].text) - openers(segs[i].text);
+    if (depth <= 0) return segs.slice(i, j + 1);
+  }
+  return [segs[j]];
+}
+
+// What the producers in a pipe print, as far as the guard can tell: the arguments of
+// echo/printf/Write-Output, a PowerShell string literal, and heredoc bodies (a commit
+// message read with -F - comes back in git's output).
+function printedText(sources, ps) {
+  const parts = [];
+  for (const seg of sources) {
+    for (const doc of seg.heredocs) parts.push(doc.body);
+    const words = stripPrefixes(tokenize(seg.text, ps));
+    const head = baseName(words[0] || '');
+    if (PRINTERS.has(head)) {
+      let args = words.slice(1);
+      while (args.length && /^-/.test(args[0])) args = args.slice(1);
+      let text = args.join(' ');
+      if (head === 'printf' || head === 'echo') text = text.replace(/\\n/g, '\n');
+      parts.push(text);
+    } else if (ps && /^['"@]/.test(seg.text.replace(/^[\s(]+/, ''))) {
+      parts.push(words.join(' '));
+    }
+  }
+  return parts.join('\n');
 }
 
 function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
@@ -797,12 +872,19 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
       dir = resolveDir(dir, target, ctx.home);
       continue;
     }
-    if (name === 'git') results.push(...handleGit(words, dir, ctx));
+    if (name === 'git') results.push(...handleGit(words, dir, ctx, depth));
     else if (name === 'gh') results.push(...handleGh(words, dir, ctx));
     else if (HTTP.has(name)) results.push(...handleHttp(words));
     else if (SHELLS.has(name) && depth < 3) {
       const inner = shellInner(name, words, dir, ctx, depth);
       if (inner) { results.push(...inner); continue; }
+    }
+    // A shell (or iex) reading a pipe runs what the commands before it print.
+    const pipeRunner = (SHELLS.has(name) && name !== 'cmd') || (ps && EXPRESSION_RUNNERS.has(name) && words.length === 1);
+    const sources = pipeRunner && depth < 3 ? pipeSource(segs, k) : null;
+    if (sources) {
+      const innerPs = ps ? !SHELLS.has(name) || /^(pwsh|powershell)$/.test(name) : /^(pwsh|powershell)$/.test(name);
+      results.push(...analyzeCommand(printedText(sources, ps), dir, ctx, innerPs, depth + 1));
     }
     if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
     else {
