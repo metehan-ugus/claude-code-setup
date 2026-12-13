@@ -55,6 +55,8 @@ function parseSegments(cmd, heredocs = true) {
   let quote = null;
   let docs = [];
   let pending = [];
+  // Bash escapes with a backslash; PowerShell with a backtick, and `C:\dir\"` ends a string.
+  const esc = heredocs ? '\\' : '`';
   const end = (sep) => { segs.push({ text: cur.trim(), sep, heredocs: docs }); cur = ''; docs = []; };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
@@ -67,7 +69,7 @@ function parseSegments(cmd, heredocs = true) {
         continue;
       }
       if (c === quote) quote = null;
-      else if (c === '\\' && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
+      else if (c === esc && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
       continue;
     }
     if (heredocs && c === "'" && startsAnsiC(cmd, i)) { quote = 'ansi'; cur += c; continue; }
@@ -76,7 +78,7 @@ function parseSegments(cmd, heredocs = true) {
       if (end !== -1) { cur += cmd.slice(i, end); i = end - 1; continue; }
     }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
-    if (c === '\\' && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
+    if (c === esc && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
     if (heredocs && c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<' && cmd[i - 1] !== '<') {
       const m = HEREDOC.exec(cmd.slice(i));
       if (m) {
@@ -362,6 +364,35 @@ function stripPrefixes(words) {
     break;
   }
   return words.slice(i);
+}
+
+// PowerShell runs a command in more places than the start of a statement: after an
+// assignment (`$r = git push`, `[string]$r += …`), inside ( … ), $( … ), @( … ) and
+// script blocks { … }, and after the call operators & and . (dot-source).
+function psCommandWords(words) {
+  let w = words;
+  for (let guard = 0; guard < 8 && w.length; guard++) {
+    const first = w[0];
+    if (/^(\[[^\]]*\])*\$[\w:{}?.]+$/.test(first) && /^[-+*/%?]?=$/.test(w[1] || '')) { w = w.slice(2); continue; }
+    const glued = /^(\[[^\]]*\])*\$[\w:{}?.]+?[-+*/%?]?=(.+)$/.exec(first);
+    if (glued) { w = [glued[2], ...w.slice(1)]; continue; }
+    if (first === '&' || first === '.') { w = w.slice(1); continue; }
+    const open = /^[$@]?[({]+/.exec(first);
+    if (open) {
+      w = [first.slice(open[0].length), ...w.slice(1)].filter((x) => x !== '');
+      // The group ends at the first ) or }: what follows (`.Length`) is not an argument.
+      const j = w.findIndex((x) => /[)}]/.test(x));
+      if (j !== -1) w = [...w.slice(0, j), w[j].replace(/[)}].*$/, '')].filter((x) => x !== '');
+      continue;
+    }
+    break;
+  }
+  // `(git push).Length`: the tokenizer already dropped the leading (, so the group ends at
+  // the first word with more ) or } than it opens.
+  const unbalanced = (x) => (x.match(/[)}]/g) || []).length > (x.match(/[({]/g) || []).length;
+  const j = w.findIndex(unbalanced);
+  if (j !== -1) w = [...w.slice(0, j), w[j].replace(/[)}].*$/, '')].filter((x) => x !== '');
+  return w;
 }
 
 function baseName(w) {
@@ -898,7 +929,7 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
       pendingCloses = b.closes;
     }
     if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
-    const words = stripPrefixes(tokenize(seg, ps));
+    const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
     if (!words.length) continue;
     const name = baseName(words[0]);
     if (CD.has(name) || POPD.has(name)) {

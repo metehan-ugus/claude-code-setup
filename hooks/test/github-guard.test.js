@@ -533,3 +533,19 @@ test('popd and cd - go back to the previous directory', () => {
   assert.equal(bash('cd /work/priv; cd -; git push', '/work/pub'), 'ask');
   assert.equal(bash('pushd /work/pub; popd; git push', '/work/priv'), null);
 });
+test('PowerShell: an assignment, parentheses and script blocks still run the command', () => {
+  assert.equal(pwsh('$r = git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('$r=git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('$out += git push 2>&1', '/work/pub'), 'ask');
+  assert.equal(pwsh('$r = (git push)', '/work/pub'), 'ask');
+  assert.equal(pwsh('(git push)', '/work/pub'), 'ask');
+  assert.equal(pwsh('(git push).Length', '/work/pub'), 'ask');
+  assert.equal(pwsh('. { git push }', '/work/pub'), 'ask');
+  assert.equal(pwsh('& { git push }', '/work/pub'), 'ask');
+  assert.equal(pwsh('$r = git status', '/work/pub'), null);
+});
+test('PowerShell: a backslash before a quote is not an escape', () => {
+  assert.equal(pwsh('echo "C:\\temp\\"; git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('Write-Output "a`"b"; git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('Write-Output "a`"; git push"', '/work/pub'), null);
+});
