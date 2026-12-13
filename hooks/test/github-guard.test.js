@@ -549,3 +549,10 @@ test('PowerShell: a backslash before a quote is not an escape', () => {
   assert.equal(pwsh('Write-Output "a`"b"; git push', '/work/pub'), 'ask');
   assert.equal(pwsh('Write-Output "a`"; git push"', '/work/pub'), null);
 });
+test('gh api graphql with the query in a file asks', () => {
+  assert.equal(bash('gh api graphql -F query=@mutation.graphql', '/work/priv'), 'ask');
+  assert.equal(bash('gh api graphql --field query=@q.graphql', '/work/priv'), 'ask');
+  assert.equal(bash('gh api graphql --input body.json', '/work/priv'), 'ask');
+  assert.equal(bash('gh api graphql -F owner=you -f query=@literal-text', '/work/priv'), null);
+  assert.equal(bash("gh api graphql -f query='query { viewer { login } }'", '/work/priv'), null);
+});

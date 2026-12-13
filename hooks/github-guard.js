@@ -650,23 +650,45 @@ function handleApi(a) {
   let endpoint = null;
   let method = null;
   let hasFields = false;
+  let hasInput = false;
   const fieldValues = [];
+  // -F/--field reads a value from a file with @file (or stdin with @-); -f/--raw-field does not.
+  const typed = [];
   for (let j = 0; j < a.length; j++) {
     const w = a[j];
     if (w === '-X' || w === '--method') { method = a[++j]; continue; }
     if (/^-X./.test(w)) { method = w.slice(2).replace(/^=/, ''); continue; }
     if (w.startsWith('--method=')) { method = w.slice(9); continue; }
-    if (['-f', '-F', '--field', '--raw-field'].includes(w)) { hasFields = true; fieldValues.push(a[++j] || ''); continue; }
-    if (/^-[fF]./.test(w)) { hasFields = true; fieldValues.push(w.slice(2).replace(/^=/, '')); continue; }
-    if (/^--(raw-)?field=/.test(w)) { hasFields = true; fieldValues.push(w.split('=').slice(1).join('=')); continue; }
-    if (w === '--input') { hasFields = true; j++; continue; }
-    if (w.startsWith('--input=')) { hasFields = true; continue; }
+    if (['-f', '-F', '--field', '--raw-field'].includes(w)) {
+      hasFields = true;
+      fieldValues.push(a[++j] || '');
+      if (w === '-F' || w === '--field') typed.push(a[j] || '');
+      continue;
+    }
+    if (/^-[fF]./.test(w)) {
+      hasFields = true;
+      fieldValues.push(w.slice(2).replace(/^=/, ''));
+      if (w[1] === 'F') typed.push(w.slice(2).replace(/^=/, ''));
+      continue;
+    }
+    if (/^--(raw-)?field=/.test(w)) {
+      hasFields = true;
+      fieldValues.push(w.split('=').slice(1).join('='));
+      if (w.startsWith('--field=')) typed.push(w.split('=').slice(1).join('='));
+      continue;
+    }
+    if (w === '--input') { hasFields = true; hasInput = true; j++; continue; }
+    if (w.startsWith('--input=')) { hasFields = true; hasInput = true; continue; }
     if (['-H', '--header', '-q', '--jq', '-t', '--template', '--cache', '-p', '--preview', '--hostname'].includes(w)) { j++; continue; }
     if (w.startsWith('-')) continue;
     if (!endpoint) endpoint = w;
   }
   const fields = fieldValues.join(' ');
   if (endpoint === 'graphql') {
+    // The guard cannot see a query that comes from a file or stdin, so it may be a mutation.
+    if (hasInput || typed.some((v) => /^[^=]*=@/.test(v))) {
+      return [{ decision: 'ask', reason: 'gh api graphql: the query comes from a file or stdin, so it may change GitHub' }];
+    }
     if (/\bmutation\b/i.test(fields)) {
       if (/visibility\s*:\s*PUBLIC/i.test(fields)) return [{ decision: 'deny', reason: DENY_PUBLIC }];
       return [{ decision: 'ask', reason: 'gh api graphql: a mutation that changes GitHub' }];
