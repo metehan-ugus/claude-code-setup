@@ -26,8 +26,8 @@ before comparing, so the same fixtures match on every platform. The two
 end-to-end tests that depend on the stand-in `gh` answering are skipped on
 Windows, and the skip reason says why. The other end-to-end tests (no GitHub
 remote, malformed input) still run there. The always-on Mac runs the full
-suite, including the two skipped tests (56 of 56 pass). Once CI runs, it will
-cover Windows, macOS and Linux on every push.
+suite, including the two skipped tests (56 of 56 pass). CI now covers
+Windows, macOS and Linux on every push to `main`.
 
 **Lesson.** "Must work on Windows and macOS" is only true if the tests run on
 both. A skipped test needs a written reason and another platform that runs it.

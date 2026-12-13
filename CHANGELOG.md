@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- README: CI badge back at the top, and the CI section now says the workflow
+  runs on every push to `main`, on pull requests and by hand, with all six
+  jobs green.
+
 ## [0.1.2] - 2026-12-13
 
 ### Security

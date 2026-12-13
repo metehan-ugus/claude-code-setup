@@ -74,7 +74,7 @@ See [`docs/publishing.md`](docs/publishing.md).
   with the original name from the clean copy
 - [ ] Check the new repo (README, license, commit e-mail, tag)
 - [ ] Owner decides on visibility and flips it
-- [ ] First green CI run on all six jobs; CI badge back in the README
+- [x] First green CI run on all six jobs; CI badge back in the README
 
 ## Guard false alarms and flag spellings (0.1.2)
 Acceptance: a commit message that only mentions a risky command no longer

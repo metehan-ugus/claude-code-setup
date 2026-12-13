@@ -19,9 +19,9 @@ denies the visibility change, which the owner makes by hand.
 
 - [x] Mistakes log complete ([`mistakes.md`](mistakes.md))
 - [x] MIT license, `CHANGELOG.md` with an Unreleased section
-- [ ] CI on Ubuntu, Windows and macOS, Node 18 and 22, actions pinned to SHAs,
+- [x] CI on Ubuntu, Windows and macOS, Node 18 and 22, actions pinned to SHAs,
   `permissions: contents: read`, manual runs through `workflow_dispatch`:
-  the workflow passes `actionlint`, but it has not run yet
+  the workflow passes `actionlint`, and all six jobs passed on the first run
 - [x] Private context moved from `CLAUDE.md` to the git-ignored
   `CLAUDE.local.md`
 - [x] README: quick start, license section
@@ -120,7 +120,7 @@ denies the visibility change, which the owner makes by hand.
 
 ### 7. After publishing
 
-- [ ] Turn Actions on and start the workflow by hand (`workflow_dispatch`);
+- [x] Turn Actions on and start the workflow by hand (`workflow_dispatch`);
   once all six jobs pass, add the CI badge back to the README
 - [ ] Optionally a GitHub release for `v0.1.0` with the changelog section as
   notes
