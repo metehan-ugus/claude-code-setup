@@ -6,6 +6,43 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-13
+
+### Security
+
+The gaps the reviewer found during 0.1.2. Each let a push or another public
+change run without a question.
+
+- GitHub guard: a command after a shell keyword (`if …; then git push; fi`,
+  `do`, `else`, `!`) or behind `timeout`, `nice -n`, `xargs`, `env -u` or
+  `sudo -u` is now found.
+- GitHub guard: text piped into a shell runs, so it is analysed:
+  `echo 'git push' | bash`, `printf … | sh`, `"git push" | iex`, and what a
+  subshell prints into `sh`. `bash -c -- '…'` (options after `-c`) and an
+  alias given with `git -c alias.x=…` are read too.
+- GitHub guard: a `cd` inside a Bash subshell `( … )` no longer changes the
+  directory after it, and `popd`, `Pop-Location` and `cd -` are followed.
+- GitHub guard: PowerShell commands after an assignment (`$r = git push`),
+  inside `( … )`, and in script blocks run with `&` or `.` are found. In
+  PowerShell, `\"` no longer counts as an escape when splitting a command:
+  `echo "C:\dir\"; git push` hid the push.
+- GitHub guard: `gh api graphql` asks when the query comes from a file or
+  stdin (`-F query=@file`, `--input`), since the guard cannot see whether it
+  is a mutation.
+- GitHub guard: a script the same command writes and then runs is analysed
+  (`cat > f.sh <<'EOF' … EOF; sh f.sh`, `echo … > f.sh; sh f.sh`, `source`,
+  `./f.sh`, `bash < f.sh`, `cat f.sh | sh`); when the guard cannot see all of
+  it, it asks. A commit message whose git output goes on to a shell is
+  analysed, and running `.git/COMMIT_EDITMSG` as a script asks.
+- GitHub guard, found by a second review of these fixes: a `(` or `)` in a
+  `#` comment no longer counts as a subshell; `cd -` and `popd` with nothing
+  to go back to leave the directory unknown, so a push asks; a pipe is
+  traced into `pwsh -Command -` and through `cat` and `tee`; text a program
+  transforms before a shell runs it (`echo … | base64 -d | sh`) asks; a shell
+  function body is analysed, also in a `!` git alias; `>>` keeps what was
+  written before; and a heredoc body given to `gh api --input -` or
+  `-F query=@-` that makes a repo public is denied.
+
 ### Changed
 
 - README: CI badge back at the top, and the CI section now says the workflow

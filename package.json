@@ -1,6 +1,6 @@
 {
   "name": "claude-code-setup",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "license": "MIT",
   "description": "A working Claude Code setup, cleaned up for others to read and adapt.",
