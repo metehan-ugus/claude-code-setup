@@ -67,7 +67,7 @@ JSON on stdin; the hook answers with `deny`, `ask`, or nothing.
 | Decision | When |
 |---|---|
 | **deny** | Making a repo public: `gh repo edit --visibility public`, `gh repo create --public`, or the same through `gh api`, `curl` or a GitHub MCP tool. Only the repository owner does this. |
-| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release` writes when origin or upstream is public, gists, forks, repo deletes, renames, archives and settings edits of a public repo (or one whose visibility cannot be checked; a rename targets the repo given with `--repo`, or the current one), `gh api` and `curl` writes to the GitHub API, GraphQL mutations, GitHub MCP write tools. |
+| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release` writes when origin or upstream is public, gists, forks, repo deletes, renames, archives and settings edits of a public repo (or one whose visibility cannot be checked; a rename targets the repo given with `--repo`, or the current one), `gh api` and `curl` writes to the GitHub API, GraphQL mutations (and GraphQL queries read from a file or stdin, which it cannot see), GitHub MCP write tools. |
 | nothing | Reads, private repos, non-GitHub remotes, everything else. |
 
 How it works:
@@ -75,6 +75,12 @@ How it works:
 - It splits the command into simple commands on `;`, `&&`, `|` and newlines,
   respecting quotes, and follows `cd`, `git -C`, `bash -c` (also inside a flag
   cluster such as `-lc`), `pwsh -Command` and `pwsh -EncodedCommand`.
+- It finds a command wherever the shell starts one: after `if`, `then`,
+  `do`, `else` and `!`; behind `sudo`, `env`, `nice`, `timeout` and `xargs`;
+  in PowerShell after an assignment (`$r = git push`), inside `( … )` and
+  script blocks run with `&` or `.`; and behind a `git -c alias.x=…` alias.
+  A `cd` inside a Bash subshell `( … )` ends with it; `pushd`/`popd` and
+  `cd -` are followed.
 - Flags are read the way the program reads them: `--flag value` and
   `--flag=value`, the last of a repeated flag, pflag booleans such as
   `--public=true`, and PowerShell's `-Param:value` and abbreviations.
@@ -87,7 +93,12 @@ How it works:
   `powershell` is analysed as commands. A body fed to any other program (`node`,
   `python`, …) is scanned for risky patterns. In an unquoted heredoc,
   `$(...)` and backticks are still checked, because the shell runs them. A
-  heredoc given to `git commit -F -` or `git tag -F -` is a message, not code.
+  heredoc given to `git commit -F -` or `git tag -F -` is a message, not code,
+  unless git's output goes on to a shell or a file.
+- Text that reaches a shell is code: what `echo`, `printf`, a PowerShell
+  string or a subshell prints into `bash` or `iex`, and a script the same
+  command writes and then runs (`cat > f.sh <<'EOF' … EOF` then `sh f.sh`,
+  `source f.sh` or `./f.sh`). If it cannot see all of such a script, it asks.
 - Commands it cannot parse (command substitution, `eval`, `Invoke-Expression`,
   REPL code) are scanned with patterns and lean towards asking. Only the part
   the shell runs is scanned: quoted text such as a commit message is data,

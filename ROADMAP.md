@@ -91,21 +91,50 @@ the program reads it; every case below has a test.
   PowerShell `-Param:value` and prefixes, `sh -lc`, `pwsh -EncodedCommand`
   ([mistake 10](docs/mistakes.md#10-the-guard-knew-only-one-spelling-of-a-flag))
 
-## Next: guard gaps found in the 0.1.2 review
-Found by the reviewer sub-agent; they predate 0.1.2. Each one lets a push or
+## Guard gaps found in the 0.1.2 review (0.1.3)
+Found by the reviewer sub-agent; they predate 0.1.2. Each one let a push or
 another public change run without a question. Acceptance: each case below
 has a test and asks.
-- [ ] Bash: a command after a keyword (`if …; then git push; fi`, `do`,
+- [x] Bash: a command after a keyword (`if …; then git push; fi`, `do`,
   `else`, `!`) and behind `timeout`, `nice -n`, `xargs`
-- [ ] Bash: `echo '…' | bash`, `bash -c -- '…'`,
+- [x] Bash: `echo '…' | bash`, `bash -c -- '…'`,
   `git -c alias.x='!git push' x`
-- [ ] Bash: `cd` inside a subshell `( … )`, and `popd`
-- [ ] PowerShell: `$r = git push`, `(git push)`, `. { … }` and `& { … }`,
+- [x] Bash: `cd` inside a subshell `( … )`, and `popd`
+- [x] PowerShell: `$r = git push`, `(git push)`, `. { … }` and `& { … }`,
   `"…" | iex`, and `\"` (not an escape in PowerShell) in segment splitting
-- [ ] `gh api graphql` with the query in a file (`-F query=@file`, `--input`)
-- [ ] Data written first and run later: `cat > f.sh; sh f.sh`, and a
+- [x] `gh api graphql` with the query in a file (`-F query=@file`, `--input`)
+- [x] Data written first and run later: `cat > f.sh; sh f.sh`, and a
   `git commit -F -` message whose output leaves a subshell `( … ) | sh` or a
   group `{ … } > f.sh`, or that is run as `sh .git/COMMIT_EDITMSG`
+- [x] What the reviewer found in these fixes: a `(` in a `#` comment read as
+  a subshell, `cd -`/`popd` with nothing to go back to, `| pwsh -Command -`,
+  pipes through `cat`, `tee` and `base64 -d`, functions in a `!` alias, `>>`,
+  and a heredoc body given to `gh api --input -`
+  ([mistake 11](docs/mistakes.md#11-the-guard-looked-for-commands-only-at-the-start))
+
+## Next: guard gaps found in the 0.1.3 review
+Found by the reviewer sub-agent while reviewing the 0.1.3 fixes. Acceptance:
+each case has a test and asks (or denies, where it makes a repo public).
+- [ ] PowerShell scripts written with cmdlets and then run:
+  `Set-Content p.ps1 '…'; ./p.ps1`, `… | Out-File p.ps1`,
+  `Get-Content p.ps1 | iex`
+- [ ] PowerShell blocks: `if (…) { git push }`, `try { … }`, `foreach`,
+  `ForEach-Object { … }`, `Invoke-Command -ScriptBlock`, `[void](git push)`,
+  `Write-Output (git push)`
+- [ ] Bash: `case … esac` branches, `trap '…' EXIT`, a command held in a
+  variable (`$CMD`, `bash -c "$cmd"`)
+- [ ] Deny paths the guard cannot see: `gh alias set` then the alias, a
+  GraphQL query or API URL held in a variable, httpie's positional method,
+  `Start-Process gh -ArgumentList …`, curl's `-sd` and `-d@file`
+- [ ] The wrong directory or repo: `env -C`, `git --git-dir`, `GIT_DIR=`,
+  `cd x & …` (runs in the background), and a push URL with a port
+  (`ssh://git@ssh.github.com:443/…`)
+- [ ] Wrappers and writers not covered: `stdbuf`, `setsid`, `flock`,
+  `find -exec`, `wsl`, `gh repo sync`, `gh workflow run`,
+  `git subtree push`
+- [ ] False alarm: Claude Code's own commit form
+  `git commit -m "$(cat <<'EOF' … EOF)"` asks when the message mentions a
+  push
 
 ## 7. Sub-agent example (optional)
 Not required for applications; revisit after milestones 1–6 are done.

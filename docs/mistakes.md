@@ -4,7 +4,7 @@ Things that went wrong, or nearly did, while building and running this setup.
 Each entry says what happened, how it was noticed, how it was fixed and what
 changed in the way the setup is built.
 
-Entries 1–3 and 8–10 are about the GitHub guard and its tests. Entries 4–7
+Entries 1–3 and 8–11 are about the GitHub guard and its tests. Entries 4–7
 come from the scheduled tasks and the architecture write-up; their fixes are
 in the [task templates](../scheduled-tasks/) and in
 [`architecture.md`](architecture.md#problems-found-while-running-it).
@@ -261,3 +261,35 @@ decode) asks or denies; it never passes. Released in 0.1.2 under Security.
 **Lesson.** A deny rule that matches one spelling is a suggestion. For every
 flag the guard keys on, list the spellings the program accepts, and test
 each of them.
+
+## 11. The guard looked for commands only at the start
+
+**What happened.** The guard found `git push` when it was the first word of
+a simple command, after `sudo`, `env` or a variable assignment. Shells start
+commands in many other places: after `then`, `do`, `else` and `!`, behind
+`timeout` or `xargs`, in a PowerShell assignment or script block, in a
+`git -c alias`, in text piped into `bash` or `iex`, and in a script the same
+command writes and then runs. Each of those let a push to a public repo run
+without a question. A `cd` inside a subshell had the opposite problem: the
+guard kept it after the subshell ended, so a push from the public repo
+looked like one from a private repo.
+
+**How it was noticed.** The reviewer sub-agent listed these gaps while
+reviewing 0.1.2. They were written into the roadmap instead of being fixed
+in that release, and fixed in 0.1.3 test first: every case had a failing
+test before the change. A second review of the fixes found two regressions
+they had added: a `(` in a `#` comment was counted as a subshell, and
+`cd -` with no earlier `cd` kept the current directory. Both also let a
+push through, and both were fixed before the release.
+
+**Fix.** The guard skips shell keywords and the options of each wrapper,
+normalises PowerShell's assignments, groups and call operators, expands
+aliases given with `-c`, follows subshells, `pushd`/`popd` and `cd -`, and
+analyses text that reaches a shell through a pipe or a file written earlier
+in the same command. When it cannot see what a shell will run, or which
+directory it is in, it asks. Released in 0.1.3 under Security.
+
+**Lesson.** Ask "where can a command start?" rather than "what does a
+command look like?". And review a fix as hard as the code it fixes: here
+the fixes added their own bypasses, and only a second, independent review
+found them.
