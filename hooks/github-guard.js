@@ -12,7 +12,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd']);
-const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice']);
+const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'xargs']);
 const CD = new Set(['cd', 'pushd', 'set-location', 'sl', 'chdir']);
 const HTTP = new Set(['curl', 'wget', 'http', 'https', 'invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm']);
 
@@ -321,15 +321,41 @@ function dropRedirections(words) {
   return out;
 }
 
+// Shell words after which a command starts: `if git push; then git push; fi`.
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', '(']);
+
+// Options of a wrapper that take the next word as their value, so that word is not the
+// command. `positional` is how many words the wrapper itself takes before the command
+// (the duration of `timeout`).
+const WRAPPER_ARGS = {
+  sudo: { values: ['-u', '-g', '-p', '-C', '-D', '-U', '-r', '-t', '--user', '--group', '--prompt', '--chdir'] },
+  env: { values: ['-u', '-C', '--unset', '--chdir'] },
+  nice: { values: ['-n', '--adjustment'] },
+  timeout: { values: ['-s', '-k', '--signal', '--kill-after'], positional: 1 },
+  xargs: {
+    values: ['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s', '--arg-file', '--delimiter', '--eof',
+      '--replace', '--max-lines', '--max-args', '--max-procs', '--max-chars', '--process-slot-var'],
+  },
+};
+
 function stripPrefixes(words) {
   let i = 0;
   while (i < words.length) {
     const w = words[i];
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
+    if (KEYWORDS.has(w)) { i++; continue; }
     const name = baseName(w);
     if (WRAPPERS.has(name)) {
+      const spec = WRAPPER_ARGS[name] || { values: [] };
       i++;
-      while (i < words.length && (words[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) i++;
+      while (i < words.length && (words[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
+        // `env -S 'git push'` splits its value into the command and its arguments.
+        if (name === 'env' && (words[i] === '-S' || words[i] === '--split-string')) {
+          return stripPrefixes([...String(words[i + 1] || '').split(/\s+/).filter(Boolean), ...words.slice(i + 2)]);
+        }
+        i += spec.values.includes(words[i]) ? 2 : 1;
+      }
+      i += spec.positional || 0;
       continue;
     }
     break;

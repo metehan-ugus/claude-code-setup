@@ -476,3 +476,26 @@ test('eval and real substitutions are still scanned', () => {
   assert.equal(pwsh("Invoke-Expression 'git push origin main'", '/work/priv'), 'ask');
   assert.equal(pwsh("iex 'git push origin main'", '/work/priv'), 'ask');
 });
+
+// --- 0.1.3: gaps the 0.1.2 review found; each one let a public change through ---
+// /work/pub pushes to a public repo, so a push the guard reads correctly there asks.
+
+test('a command after a shell keyword is still a command', () => {
+  assert.equal(bash('if true; then git push; fi', '/work/pub'), 'ask');
+  assert.equal(bash('if git push; then echo ok; fi', '/work/pub'), 'ask');
+  assert.equal(bash('for r in a; do git push; done', '/work/pub'), 'ask');
+  assert.equal(bash('if false; then :; else git push; fi', '/work/pub'), 'ask');
+  assert.equal(bash('while true; do git push; break; done', '/work/pub'), 'ask');
+  assert.equal(bash('! git push', '/work/pub'), 'ask');
+  assert.equal(bash('if true; then git status; fi', '/work/pub'), null);
+});
+test('a command behind timeout, nice -n, xargs, env -u and sudo -u is still a command', () => {
+  assert.equal(bash('timeout 10 git push', '/work/pub'), 'ask');
+  assert.equal(bash('timeout -k 5 -s KILL 10s git push', '/work/pub'), 'ask');
+  assert.equal(bash('nice -n 5 git push', '/work/pub'), 'ask');
+  assert.equal(bash('echo origin | xargs git push', '/work/pub'), 'ask');
+  assert.equal(bash('echo origin | xargs -n 1 -I {} git push {}', '/work/pub'), 'ask');
+  assert.equal(bash('env -u HOME git push', '/work/pub'), 'ask');
+  assert.equal(bash('sudo -u builder git push', '/work/pub'), 'ask');
+  assert.equal(bash('timeout 10 git push', '/work/priv'), null);
+});
