@@ -522,3 +522,14 @@ test('PowerShell: a string piped into iex runs', () => {
   assert.equal(pwsh("Write-Output 'gh repo edit --visibility public' | iex", '/work/priv'), 'deny');
   assert.equal(pwsh('"git status" | iex', '/work/pub'), null);
 });
+test('cd inside a subshell does not change the directory outside it', () => {
+  assert.equal(bash('(cd /work/priv); git push', '/work/pub'), 'ask');
+  assert.equal(bash('(cd /work/priv && git status); git push', '/work/pub'), 'ask');
+  assert.equal(bash('(cd /work/pub && git push)', '/work/priv'), 'ask');
+  assert.equal(bash('(cd /work/pub); git push', '/work/priv'), null);
+});
+test('popd and cd - go back to the previous directory', () => {
+  assert.equal(bash('pushd /work/priv; popd; git push', '/work/pub'), 'ask');
+  assert.equal(bash('cd /work/priv; cd -; git push', '/work/pub'), 'ask');
+  assert.equal(bash('pushd /work/pub; popd; git push', '/work/priv'), null);
+});

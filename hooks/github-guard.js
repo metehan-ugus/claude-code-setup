@@ -13,7 +13,8 @@ const { spawnSync } = require('node:child_process');
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd']);
 const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'xargs']);
-const CD = new Set(['cd', 'pushd', 'set-location', 'sl', 'chdir']);
+const CD = new Set(['cd', 'pushd', 'set-location', 'sl', 'chdir', 'push-location']);
+const POPD = new Set(['popd', 'pop-location']);
 const HTTP = new Set(['curl', 'wget', 'http', 'https', 'invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm']);
 
 const DENY_PUBLIC =
@@ -857,19 +858,59 @@ function printedText(sources, ps) {
   return parts.join('\n');
 }
 
+// Unmatched ( and ) in one segment, outside quotes: a Bash subshell opens or closes there.
+function parenBalance(text) {
+  let depth = 0;
+  let min = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') { i++; continue; }
+    if (c === "'" || c === '"') {
+      const e = text.indexOf(c, i + 1);
+      if (e === -1) break;
+      i = e;
+      continue;
+    }
+    if (c === '(') depth++;
+    else if (c === ')') min = Math.min(min, --depth);
+  }
+  return { opens: depth - min, closes: -min };
+}
+
 function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   const results = [];
   let dir = cwd;
+  let prevDir = null; // for `cd -`
+  const pushed = []; // pushd / Push-Location stack
+  const subshells = []; // the directory to return to when a Bash subshell ( … ) ends
+  let pendingCloses = 0;
   const segs = parseSegments(command, !ps);
   for (let k = 0; k < segs.length; k++) {
     const seg = segs[k].text;
+    // A cd inside ( … ) only changes the subshell's directory.
+    for (; pendingCloses > 0; pendingCloses--) if (subshells.length) dir = subshells.pop();
+    if (!ps) {
+      // Leading ( open subshells even when the same segment closes them: `(cd x); git push`.
+      const lead = /^(?:\(\s*)*/.exec(seg)[0];
+      const b = parenBalance(seg.slice(lead.length));
+      const opens = lead.replace(/\s/g, '').length + b.opens;
+      for (let n = 0; n < opens; n++) subshells.push(dir);
+      pendingCloses = b.closes;
+    }
     if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
     const words = stripPrefixes(tokenize(seg, ps));
     if (!words.length) continue;
     const name = baseName(words[0]);
-    if (CD.has(name)) {
-      const target = words.slice(1).find((w) => !w.startsWith('-'));
-      dir = resolveDir(dir, target, ctx.home);
+    if (CD.has(name) || POPD.has(name)) {
+      const target = words.slice(1).find((w) => !w.startsWith('-') || w === '-');
+      const before = dir;
+      if (POPD.has(name)) { if (pushed.length) dir = pushed.pop(); }
+      else if (target === '-') { if (prevDir !== null) dir = prevDir; }
+      else if (/^(pushd|push-location)$/.test(name)) {
+        if (target) { pushed.push(dir); dir = resolveDir(dir, target, ctx.home); }
+        else if (pushed.length) { const top = pushed.pop(); pushed.push(dir); dir = top; }
+      } else dir = resolveDir(dir, target, ctx.home);
+      if (dir !== before) prevDir = before;
       continue;
     }
     if (name === 'git') results.push(...handleGit(words, dir, ctx, depth));
