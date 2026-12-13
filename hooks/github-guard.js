@@ -875,11 +875,8 @@ function closers(text) {
   return m ? m[0].replace(/\s/g, '').length : 0;
 }
 
-// The segments whose output segment k reads through a pipe: the one before it, or the whole
-// subshell or group `( … ) | sh` that ends there. null when segment k is not piped into.
-function pipeSource(segs, k) {
-  const j = k - 1;
-  if (j < 0 || segs[j].sep !== '|') return null;
+// The segments of the subshell or group `( … )` / `{ … }` that ends at segment j, or [segs[j]].
+function groupEndingAt(segs, j) {
   let depth = 0;
   for (let i = j; i >= 0; i--) {
     if (i < j && segs[i].sep === '|' && depth <= 0) break;
@@ -889,26 +886,87 @@ function pipeSource(segs, k) {
   return [segs[j]];
 }
 
-// What the producers in a pipe print, as far as the guard can tell: the arguments of
-// echo/printf/Write-Output, a PowerShell string literal, and heredoc bodies (a commit
-// message read with -F - comes back in git's output).
-function printedText(sources, ps) {
+// The segments whose output segment k reads through a pipe: the one before it, or the whole
+// subshell or group `( … ) | sh` that ends there. null when segment k is not piped into.
+function pipeSource(segs, k) {
+  const j = k - 1;
+  if (j < 0 || segs[j].sep !== '|') return null;
+  return groupEndingAt(segs, j);
+}
+
+// What the producers in a pipe or a redirection print, as far as the guard can tell: the
+// arguments of echo/printf/Write-Output, a PowerShell string literal, heredoc bodies (a commit
+// message read with -F - comes back in git's output), and files `cat` reads that this command
+// wrote. `known` is false when another program also prints; `unseen` is true when `cat` reads
+// a file this command wrote with content the guard could not see.
+function printedText(sources, ps, readWritten = () => undefined) {
   const parts = [];
+  let known = true;
+  let unseen = false;
   for (const seg of sources) {
     for (const doc of seg.heredocs) parts.push(doc.body);
     const words = stripPrefixes(tokenize(seg.text, ps));
     const head = baseName(words[0] || '');
+    if (!words.length || head === 'tee') continue;
     if (PRINTERS.has(head)) {
       let args = words.slice(1);
       while (args.length && /^-/.test(args[0])) args = args.slice(1);
       let text = args.join(' ');
       if (head === 'printf' || head === 'echo') text = text.replace(/\\n/g, '\n');
       parts.push(text);
+    } else if (head === 'cat') {
+      for (const f of words.slice(1).filter((w) => !w.startsWith('-'))) {
+        const w = readWritten(f);
+        if (w === undefined) { known = false; continue; }
+        if (w.text) parts.push(w.text);
+        if (!w.known) { known = false; unseen = true; }
+      }
     } else if (ps && /^['"@]/.test(seg.text.replace(/^[\s(]+/, ''))) {
       parts.push(words.join(' '));
+    } else {
+      known = false;
     }
   }
-  return parts.join('\n');
+  return { text: parts.join('\n'), known, unseen };
+}
+
+// Text with quoted parts blanked out, so operators inside strings are not matched.
+function blankQuotes(text) {
+  return text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (m) => ' '.repeat(m.length));
+}
+
+// The files a segment writes stdout to (`> f`, `>> f`, `1> f`, `&> f`) or reads stdin from (`< f`).
+function redirectTargets(text, op) {
+  const blank = blankQuotes(text);
+  const re = op === '<' ? /(^|[^<0-9])0?<(?![<(&])\s*/g : /(^|[^<>&0-9]|[^0-9]1)(?:>>?|&>>?)(?![&(])\s*/g;
+  const out = [];
+  for (let m; (m = re.exec(blank));) {
+    const word = tokenize(text.slice(m.index + m[0].length), false)[0];
+    if (word && !word.startsWith('/dev/')) out.push(word);
+  }
+  return out;
+}
+
+// Git writes these message files; running one as a script runs a commit message.
+const MESSAGE_FILE = /(^|[\\/])(COMMIT_EDITMSG|TAG_EDITMSG|MERGE_MSG|SQUASH_MSG)$/i;
+
+// The script file a command runs, if any: `sh f.sh`, `bash < f.sh`, `source f.sh`, `. f.sh`,
+// `./f.sh`, `pwsh -File f.ps1`.
+function scriptOf(name, words, seg, ps) {
+  if (SHELLS.has(name) && name !== 'cmd') {
+    const pwshLike = /^(pwsh|powershell)$/.test(name);
+    for (let k = 1; k < words.length; k++) {
+      const w = words[k];
+      if (pwshLike && PS_FILE.test(w)) return words[k + 1] || null;
+      if (pwshLike && /^[-/]/.test(w)) { if (PS_VALUE_PARAM.test(w)) k++; continue; }
+      if (!pwshLike && /^[-+]/.test(w)) { if (/^[-+][oO]$/.test(w)) k++; continue; }
+      return w;
+    }
+    return redirectTargets(seg, '<')[0] || null;
+  }
+  if (name === 'source' || (!ps && name === '.')) return words[1] || null;
+  if (/[\\/]/.test(words[0]) || /\.(sh|bash|ps1)$/i.test(words[0])) return words[0];
+  return null;
 }
 
 // Unmatched ( and ) in one segment, outside quotes: a Bash subshell opens or closes there.
@@ -930,6 +988,22 @@ function parenBalance(text) {
   return { opens: depth - min, closes: -min };
 }
 
+// Record what segment k writes to files, so a later `sh f.sh` in the same command can be read.
+function recordWrites(segs, k, ps, written, dir, home, readWritten) {
+  const seg = segs[k];
+  const words = stripPrefixes(tokenize(seg.text, ps));
+  const head = baseName(words[0] || '');
+  const targets = redirectTargets(seg.text, '>');
+  if (head === 'tee') targets.push(...words.slice(1).filter((w) => !w.startsWith('-')));
+  if (!targets.length) return;
+  // A writer that only passes its input on (cat, tee) writes what the pipe before it prints.
+  let sources = groupEndingAt(segs, k);
+  const piped = (head === 'cat' || head === 'tee') && pipeSource(segs, k);
+  if (piped) sources = [...piped, ...sources];
+  const printed = printedText(sources, ps, readWritten);
+  for (const t of targets) written.set(resolveDir(dir, t, home), { text: printed.text, known: printed.known });
+}
+
 function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   const results = [];
   let dir = cwd;
@@ -937,6 +1011,9 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   const pushed = []; // pushd / Push-Location stack
   const subshells = []; // the directory to return to when a Bash subshell ( … ) ends
   let pendingCloses = 0;
+  // Files this command writes before it may run them: resolved path -> { text, known }.
+  const written = new Map();
+  const readWritten = (f) => written.get(resolveDir(dir, f, ctx.home));
   const segs = parseSegments(command, !ps);
   for (let k = 0; k < segs.length; k++) {
     const seg = segs[k].text;
@@ -951,6 +1028,7 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
       pendingCloses = b.closes;
     }
     if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
+    recordWrites(segs, k, ps, written, dir, ctx.home, readWritten);
     const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
     if (!words.length) continue;
     const name = baseName(words[0]);
@@ -978,7 +1056,19 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
     const sources = pipeRunner && depth < 3 ? pipeSource(segs, k) : null;
     if (sources) {
       const innerPs = ps ? !SHELLS.has(name) || /^(pwsh|powershell)$/.test(name) : /^(pwsh|powershell)$/.test(name);
-      results.push(...analyzeCommand(printedText(sources, ps), dir, ctx, innerPs, depth + 1));
+      const printed = printedText(sources, ps, readWritten);
+      results.push(...analyzeCommand(printed.text, dir, ctx, innerPs, depth + 1));
+      if (printed.unseen) results.push({ decision: 'ask', reason: 'a shell runs a file this command wrote, and the guard cannot see its content' });
+    }
+    const script = depth < 3 ? scriptOf(name, words, seg, ps) : null;
+    if (script) {
+      const w = readWritten(script);
+      if (MESSAGE_FILE.test(script)) results.push({ decision: 'ask', reason: `${script} is a commit message run as a script` });
+      else if (w) {
+        const scriptPs = /^(pwsh|powershell)$/.test(name) || /\.ps1$/i.test(script);
+        results.push(...analyzeCommand(w.text, dir, ctx, scriptPs, depth + 1));
+        if (!w.known) results.push({ decision: 'ask', reason: `${script} was written earlier in this command, and the guard cannot see all of it` });
+      }
     }
     if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
     else {

@@ -516,12 +516,6 @@ test('a git alias given with -c runs what it stands for', () => {
   assert.equal(bash('git -c alias.p=push p origin main', '/work/priv'), null);
   assert.equal(bash("git -c alias.x='!gh repo edit --visibility public' x", '/work/priv'), 'deny');
 });
-test('PowerShell: a string piped into iex runs', () => {
-  assert.equal(pwsh('"git push" | iex', '/work/pub'), 'ask');
-  assert.equal(pwsh("'git push' | Invoke-Expression", '/work/pub'), 'ask');
-  assert.equal(pwsh("Write-Output 'gh repo edit --visibility public' | iex", '/work/priv'), 'deny');
-  assert.equal(pwsh('"git status" | iex', '/work/pub'), null);
-});
 test('cd inside a subshell does not change the directory outside it', () => {
   assert.equal(bash('(cd /work/priv); git push', '/work/pub'), 'ask');
   assert.equal(bash('(cd /work/priv && git status); git push', '/work/pub'), 'ask');
@@ -544,6 +538,12 @@ test('PowerShell: an assignment, parentheses and script blocks still run the com
   assert.equal(pwsh('& { git push }', '/work/pub'), 'ask');
   assert.equal(pwsh('$r = git status', '/work/pub'), null);
 });
+test('PowerShell: a string piped into iex runs', () => {
+  assert.equal(pwsh('"git push" | iex', '/work/pub'), 'ask');
+  assert.equal(pwsh("'git push' | Invoke-Expression", '/work/pub'), 'ask');
+  assert.equal(pwsh("Write-Output 'gh repo edit --visibility public' | iex", '/work/priv'), 'deny');
+  assert.equal(pwsh('"git status" | iex', '/work/pub'), null);
+});
 test('PowerShell: a backslash before a quote is not an escape', () => {
   assert.equal(pwsh('echo "C:\\temp\\"; git push', '/work/pub'), 'ask');
   assert.equal(pwsh('Write-Output "a`"b"; git push', '/work/pub'), 'ask');
@@ -555,4 +555,24 @@ test('gh api graphql with the query in a file asks', () => {
   assert.equal(bash('gh api graphql --input body.json', '/work/priv'), 'ask');
   assert.equal(bash('gh api graphql -F owner=you -f query=@literal-text', '/work/priv'), null);
   assert.equal(bash("gh api graphql -f query='query { viewer { login } }'", '/work/priv'), null);
+});
+test('a script written earlier in the same command and then run is analyzed', () => {
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit push\nEOF\nsh f.sh", '/work/pub'), 'ask');
+  assert.equal(bash("cat <<'EOF' > f.sh\ncd /work/pub && git push\nEOF\nbash ./f.sh", '/work/priv'), 'ask');
+  assert.equal(bash("echo 'git push' > f.sh; sh f.sh", '/work/pub'), 'ask');
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit push\nEOF\nchmod +x f.sh && ./f.sh", '/work/pub'), 'ask');
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit push\nEOF\nsource f.sh", '/work/pub'), 'ask');
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit push\nEOF\nbash < f.sh", '/work/pub'), 'ask');
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit push\nEOF\ncat f.sh | sh", '/work/pub'), 'ask');
+  assert.equal(bash("{ echo 'git push'; } > f.sh; sh f.sh", '/work/pub'), 'ask');
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit status\nEOF\nsh f.sh", '/work/pub'), null);
+  assert.equal(bash("cat > f.sh <<'EOF'\ngit push\nEOF", '/work/pub'), null);
+});
+test('a commit message that reaches a shell is not data', () => {
+  const msg = "git commit -F - <<'EOF'\ngit push\nEOF\n";
+  assert.equal(bash(`(${msg}) | sh`, '/work/pub'), 'ask');
+  assert.equal(bash(`{ ${msg}} > f.sh; sh f.sh`, '/work/pub'), 'ask');
+  assert.equal(bash(`${msg}sh .git/COMMIT_EDITMSG`, '/work/pub'), 'ask');
+  assert.equal(bash(`(${msg})`, '/work/pub'), null);
+  assert.equal(bash(msg, '/work/pub'), null);
 });
