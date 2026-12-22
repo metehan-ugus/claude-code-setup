@@ -88,40 +88,41 @@ denies the visibility change, which the owner makes by hand.
 
 ### 4. Swap the repos on GitHub
 
-- [ ] Rename the working repo, keep it private:
+- [x] Rename the working repo, keep it private:
   `gh repo rename claude-code-setup-private --repo <owner>/claude-code-setup`
-- [ ] Create the new repo, private, without pushing yet:
+- [x] Create the new repo without pushing yet. This one was public from the
+  start, because the clean copy had already passed every check in step 2.
+  The more careful order is private first, then step 5, then step 6:
   `gh repo create <owner>/claude-code-setup --private`
-- [ ] Turn Actions off in the new repo before the first push, so runs do not
+- [x] Turn Actions off in the new repo before the first push, so runs do not
   pile up while billing is not set up
-- [ ] Push `main` and the tag: `git push -u origin main` and
+- [x] Push `main` and the tag: `git push -u origin main` and
   `git push origin v0.1.0`
-- [ ] Local folders: the old checkout becomes `claude-code-setup-private`
+- [x] Local folders: the old checkout becomes `claude-code-setup-private`
   with `origin` pointing at the renamed repo; the clean copy becomes
   `claude-code-setup` with `origin` pointing at the new repo; copy
   `CLAUDE.local.md` over and check `git check-ignore CLAUDE.local.md`
 
 ### 5. Check the new repo
 
-- [ ] Visibility is private, default branch is `main`, commit count and tag
-  match the local copy
-- [ ] README renders; relative links and Mermaid diagrams work
-- [ ] GitHub detects the MIT license
-- [ ] Repo description and topics set
-- [ ] Commits on GitHub show the noreply address, not a personal one
-- [ ] Optionally archive the old private repo (read-only, reversible)
+- [x] Default branch is `main`, commit count and tag match the local copy
+- [x] README renders; relative links and Mermaid diagrams work
+- [x] GitHub detects the MIT license
+- [x] Repo description and topics set
+- [x] Commits on GitHub show the noreply address, not a personal one
+- [x] Optionally archive the old private repo (read-only, reversible)
 
 ### 6. Visibility (owner only)
 
-- [ ] The owner decides whether and when the new repo becomes public, and
-  flips it in the repo settings. No script or assistant does this step.
-- [ ] After the flip: open the repo logged out and check that nothing private
+- [x] The owner decides whether and when the new repo is public. No script or
+  assistant makes that decision.
+- [x] After the flip: open the repo logged out and check that nothing private
   is visible
 
 ### 7. After publishing
 
 - [x] Turn Actions on and start the workflow by hand (`workflow_dispatch`);
   once all six jobs pass, add the CI badge back to the README
-- [ ] Optionally a GitHub release for `v0.1.0` with the changelog section as
+- [x] Optionally a GitHub release for `v0.1.0` with the changelog section as
   notes
-- [ ] Future work happens in this repo; the working repo stays private
+- [x] Future work happens in this repo; the working repo stays private

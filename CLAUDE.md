@@ -8,8 +8,8 @@ their own setup.
 Audience: engineers reviewing the author's work (hiring) and developers who use
 Claude Code day to day.
 
-Contents (planned): a GitHub guard (PreToolUse hook + tests), layered CLAUDE.md
-files (root + project), custom commands (skills), scheduled-task templates, an
+Contents: a GitHub guard (PreToolUse hook + tests), layered CLAUDE.md files
+(user + root + project), custom commands (skills), scheduled-task templates, an
 architecture overview, and a log of mistakes caught while building the system.
 
 ## Stack
@@ -27,7 +27,7 @@ architecture overview, and a log of mistakes caught while building the system.
   Markdown). No auto-formatter; fix by hand.
 - Build: none
 
-## Layout (planned; folders are created when content arrives)
+## Layout
 ```
 .github/          CI workflow (tests and lint on three OSes)
 hooks/            GitHub guard hook + tests
@@ -45,16 +45,17 @@ docs/             architecture, mistakes log, publishing checklist
   placeholders such as `<you>`, `<org>`, `~/.claude/...`.
 - Never copy secrets, `.env` values or `settings.local.json`. Show file names
   only.
-- Copy, don't move: the live setup stays untouched. Back up any file before
-  overwriting it as `<name>.kurulum-yedegi` (git-ignored).
+- Copy, don't move: the live setup stays untouched. Git history is the backup
+  for committed files; back up anything else outside this repo before
+  overwriting it.
 - The hook has no runtime dependencies; tests use `node:test` and `node:assert`.
 - Every behaviour of the hook has a test. Tests must pass on Windows and macOS.
 - README and docs are in English, plain and concrete; no hype.
-- The repo stays private until milestone 6 is done and the owner flips it.
-  Never run `gh repo edit --visibility public`.
+- This repo is public. Before every push, show the owner the diff and wait for
+  a yes. Never change the visibility of any repo; only the owner does that.
 
 ## Definition of done
-- Tests pass (`node --test`) once they exist; lint/format clean once chosen.
+- Tests pass (`npm test`); lint clean (`npm run lint`).
 - No personal or client data: grep for known names/paths before every commit.
 - README and ROADMAP reflect the change; the matching ROADMAP box is ticked.
 - Small, meaningful commits.

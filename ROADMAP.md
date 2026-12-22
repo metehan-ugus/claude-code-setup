@@ -54,7 +54,7 @@ See [`docs/publishing.md`](docs/publishing.md).
 - [x] `docs/mistakes.md`: what broke while building this and how it was fixed
 - [x] Choose and add a license (MIT) and `CHANGELOG.md`
 - [x] CI workflow: tests and lint on Ubuntu, Windows and macOS, Node 18 and
-  22 (checked with `actionlint`; first run pending)
+  22 (checked with `actionlint`)
 - [x] Remove the "Private context" section from CLAUDE.md (moved to the
   git-ignored `CLAUDE.local.md`)
 - [x] README: quick start, license section (CI badge after the first green run)
@@ -70,10 +70,10 @@ See [`docs/publishing.md`](docs/publishing.md).
 - [x] Every commit scanned with the word search and gitleaks; tests and lint
   pass on the final tree
 - [x] Release prep: CHANGELOG `0.1.0` with date, annotated tag `v0.1.0`
-- [ ] Rename the working repo (stays private) and create a new private repo
+- [x] Rename the working repo (stays private) and create a new public repo
   with the original name from the clean copy
-- [ ] Check the new repo (README, license, commit e-mail, tag)
-- [ ] Owner decides on visibility and flips it
+- [x] Check the new repo (README, license, commit e-mail, tag)
+- [x] Owner decides on visibility: public
 - [x] First green CI run on all six jobs; CI badge back in the README
 
 ## Guard false alarms and flag spellings (0.1.2)

@@ -6,6 +6,17 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Example CLAUDE.md layers match the live setup again: routine decisions go to
+  an independent reviewer sub-agent, with a list of what still goes to the
+  owner, and backups go to one folder outside the projects instead of next to
+  the original file.
+- `CLAUDE.md` describes the repo as it is now: public, with every push approved
+  by the owner. "Planned" notes are gone.
+- `ROADMAP.md` and `docs/publishing.md`: finished release steps are ticked.
+- README: the mistakes log is described without a count, which had gone stale.
+
 ## [0.1.3] - 2026-12-13
 
 ### Security
