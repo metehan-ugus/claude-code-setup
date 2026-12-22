@@ -5,7 +5,7 @@ Three example files, one per layer, taken from a setup in daily use:
 | File | Lives at | Holds |
 |---|---|---|
 | [`user.md`](user.md) | `~/.claude/CLAUDE.md` | Personal working preferences: how to report, what to ask before, git limits, an "autonomous mode" switch. Same in every project. |
-| [`workspace-root.md`](workspace-root.md) | `<projects-folder>/CLAUDE.md` | Rules shared by every project in one folder: language, GitHub rules, engineering practice, which machine does what. |
+| [`workspace-root.md`](workspace-root.md) | `<projects-folder>/CLAUDE.md` | Rules shared by every project in one folder: language, which decisions go to a reviewer and which to the owner, backups, GitHub rules, engineering practice, which machine does what. |
 | [`project.md`](project.md) | `<projects-folder>/<project>/CLAUDE.md` | What only this project needs: purpose, stack, commands, layout, definition of done. |
 
 The examples are not named `CLAUDE.md` on purpose. Claude Code loads a

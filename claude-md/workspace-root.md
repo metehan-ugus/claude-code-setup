@@ -14,8 +14,17 @@ opened in a project here reads it as well.
 - Before starting a new piece of work, give a short plan and get my approval.
   Don't ask again for the steps of an approved plan; if the plan changes, ask
   again.
+- For routine decisions inside a plan, don't ask me first: give the question,
+  the options and the context to an independent reviewer sub-agent, which
+  decides and writes down why. Ask me only about: steps that touch something
+  public, installing or deleting, work that cannot be undone, money, a failed
+  check, and cases where the reviewer is unsure or contradicts the plan. List
+  the reviewer's decisions in the final report.
 - Before saying "done", verify: do tests and lint pass, how many files were
   created and how big are they. Never call unverified work done.
+- Backups go to `projects-backups/` in this folder, not into a project:
+  `projects-backups/<project>/<YYYY-MM-DD>/<path in project>.<backup-suffix>`.
+  Before deleting anything there, list it and get my approval.
 
 ## GitHub
 - Never change or publish anything public without my approval: pushes to public
@@ -26,7 +35,8 @@ opened in a project here reads it as well.
   Usage numbers of `<product-x>` are never written to any file.
 - The old account `github.com/<old-account>` is a read-only archive.
 - This machine may have a GitHub guard (PreToolUse hook). If it asks for
-  confirmation or blocks something, don't try to get around it; tell me.
+  confirmation or blocks something, don't try to get around it; tell me. What
+  the guard asks about or blocks never goes to the reviewer.
 
 ## Code quality
 - Don't trade quality for convenience or speed.

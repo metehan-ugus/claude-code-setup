@@ -51,8 +51,9 @@ docs/             architecture, mistakes log, publishing checklist
   placeholders such as `<you>`, `<org>`, `~/.claude/...`.
 - Never copy secrets, `.env` values or `settings.local.json`. Show file names
   only.
-- Copy, don't move: the live setup stays untouched. Back up any file before
-  overwriting it as `<name>.<backup-suffix>` (git-ignored).
+- Copy, don't move: the live setup stays untouched. Git history is the backup
+  for committed files; back up anything else outside this repo before
+  overwriting it.
 - The hook has no runtime dependencies; tests use `node:test` and `node:assert`.
 - Every behaviour of the hook has a test. Tests must pass on Windows and macOS.
 - README and docs are in English, plain and concrete; no hype.

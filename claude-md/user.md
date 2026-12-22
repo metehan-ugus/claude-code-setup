@@ -15,8 +15,11 @@ Keep it to personal working preferences; project facts go elsewhere.
 
 ## Files and deleting
 - Before deleting anything, list it and get my approval; I choose what goes.
-- Before overwriting an existing file, back it up next to the original as
-  `<name>.<backup-suffix>` and say so.
+- Before overwriting an existing file, back it up and say so. The backup does
+  not go next to the original but into one folder at the projects root:
+  `<projects-folder>/projects-backups/<project>/<YYYY-MM-DD>/<path in project>.<backup-suffix>`.
+  For files outside any project, use a clear folder name (`claude-global`).
+  Never leave a backup inside a repo.
 
 ## Secrets
 - Never print, log or commit passwords, tokens, keys or `.env` values; show
