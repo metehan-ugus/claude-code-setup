@@ -45,7 +45,30 @@ function readHeredocBodies(cmd, pos, pending) {
   return pos;
 }
 
-// Split a command line into simple commands on unquoted ; & | and newlines.
+// `"$(cat <<'EOF' … EOF)"`, the form Claude Code uses for commit messages and PR bodies,
+// is a string and nothing else: `cat` only copies the body. Replace it with that string in
+// single quotes, so the body is read as an argument. Only this exact shape counts: the first
+// line equal to the delimiter ends the body, and the `)"` must follow it directly. A body
+// that the shell expands (unquoted delimiter) stays as it is when it contains a substitution.
+const CAT_STRING = /"\$\([ \t]*cat[ \t]+<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([\w.-]+))[ \t]*\r?\n/g;
+function foldCatStrings(cmd) {
+  let out = '';
+  let from = 0;
+  CAT_STRING.lastIndex = 0;
+  for (let m; (m = CAT_STRING.exec(cmd));) {
+    const doc = { delim: m[2] ?? m[3] ?? m[5], strip: m[1] === '-', body: '' };
+    const quoted = m[5] === undefined || m[4] === '\\';
+    const end = readHeredocBodies(cmd, CAT_STRING.lastIndex, [doc]);
+    const close = /^[ \t\r\n]*\)"/.exec(cmd.slice(end));
+    if (!close || (!quoted && substitutions(doc.body).length)) continue;
+    out += cmd.slice(from, m.index) + `'${doc.body.replace(/'/g, "'\\''")}'`;
+    from = end + close[0].length;
+    CAT_STRING.lastIndex = from;
+  }
+  return out + cmd.slice(from);
+}
+
+// Split a command line into simple commands on unquoted ; & | and newlines, without comments.
 // Keeps redirections such as 2>&1 and &> intact. Each segment records the separator
 // that ended it and, in shell mode, the heredocs it opened, with their bodies removed
 // from the command text.
@@ -55,6 +78,7 @@ function parseSegments(cmd, heredocs = true) {
   let quote = null;
   let docs = [];
   let pending = [];
+  let escaped = -1; // index of the last escaped character
   // Bash escapes with a backslash; PowerShell with a backtick, and `C:\dir\"` ends a string.
   const esc = heredocs ? '\\' : '`';
   const end = (sep) => { segs.push({ text: cur.trim(), sep, heredocs: docs }); cur = ''; docs = []; };
@@ -78,7 +102,18 @@ function parseSegments(cmd, heredocs = true) {
       if (end !== -1) { cur += cmd.slice(i, end); i = end - 1; continue; }
     }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
-    if (c === esc && i + 1 < cmd.length) { cur += c + cmd[++i]; continue; }
+    if (c === esc && i + 1 < cmd.length) { cur += c + cmd[++i]; escaped = i; continue; }
+    // A # that starts a word opens a comment, up to the end of the line; quotes in it are text.
+    if (c === '#' && (i === 0 || ((heredocs ? /[\s;&|()]/ : /[\s;&|(){}]/).test(cmd[i - 1]) && escaped !== i - 1))) {
+      while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++;
+      continue;
+    }
+    if (!heredocs && c === '<' && cmd[i + 1] === '#') {
+      const close = cmd.indexOf('#>', i + 2);
+      i = close === -1 ? cmd.length : close + 1;
+      cur += ' ';
+      continue;
+    }
     if (heredocs && c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<' && cmd[i - 1] !== '<') {
       const m = HEREDOC.exec(cmd.slice(i));
       if (m) {
@@ -858,7 +893,9 @@ function shellInner(name, words, dir, ctx, depth) {
           s += /^[-+][oO]$/.test(words[s]) ? 2 : 1;
         }
       }
-      return analyzeCommand(words.slice(s).join(' '), dir, ctx, ps, depth + 1);
+      const text = words.slice(s).join(' ');
+      // cmd.exe has no # comments, so keep the parser from reading one.
+      return analyzeCommand(name === 'cmd' ? text.replace(/#/g, '\\#') : text, dir, ctx, ps, depth + 1);
     }
     if (ps && PS_FILE.test(w)) return null;
   }
@@ -876,32 +913,15 @@ function shellInner(name, words, dir, ctx, depth) {
 // them in a pipe runs.
 const PRINTERS = new Set(['echo', 'printf', 'write-output', 'write-host', 'write']);
 
-// The text before an unquoted # comment: a ( or ) in a comment opens or closes nothing.
-function stripComment(text) {
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '\\') { i++; continue; }
-    if (c === "'" || c === '"') {
-      let e = i + 1;
-      while (e < text.length && text[e] !== c) e += c === '"' && text[e] === '\\' ? 2 : 1;
-      i = e;
-      continue;
-    }
-    if (c === '#' && (i === 0 || /[\s;&|(]/.test(text[i - 1]))) return text.slice(0, i);
-  }
-  return text;
-}
-
 function openers(text) {
-  const m = /^(?:[({]\s*)+/.exec(stripComment(text));
+  const m = /^(?:[({]\s*)+/.exec(text);
   return m ? m[0].replace(/\s/g, '').length : 0;
 }
 function closers(text) {
-  const t = stripComment(text);
   let n = 0;
-  for (let i = t.length - 1; i >= 0; i--) {
-    if (t[i] === ')' || t[i] === '}') n++;
-    else if (!/\s/.test(t[i])) break;
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] === ')' || text[i] === '}') n++;
+    else if (!/\s/.test(text[i])) break;
   }
   return n;
 }
@@ -1085,16 +1105,15 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   // Files this command writes before it may run them: resolved path -> { text, known }.
   const written = new Map();
   const readWritten = (f) => written.get(resolveDir(dir, f, ctx.home));
-  const segs = parseSegments(command, !ps);
+  const segs = parseSegments(ps ? command : foldCatStrings(command), !ps);
   for (let k = 0; k < segs.length; k++) {
     const seg = segs[k].text;
     // A cd inside ( … ) only changes the subshell's directory.
     for (; pendingCloses > 0; pendingCloses--) if (subshells.length) dir = subshells.pop();
     if (!ps) {
       // Leading ( open subshells even when the same segment closes them: `(cd x); git push`.
-      const code = stripComment(seg);
-      const lead = /^(?:\(\s*)*/.exec(code)[0];
-      const b = parenBalance(code.slice(lead.length));
+      const lead = /^(?:\(\s*)*/.exec(seg)[0];
+      const b = parenBalance(seg.slice(lead.length));
       const opens = lead.replace(/\s/g, '').length + b.opens;
       for (let n = 0; n < opens; n++) subshells.push(dir);
       pendingCloses = b.closes;

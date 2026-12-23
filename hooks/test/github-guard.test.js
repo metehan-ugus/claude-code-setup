@@ -605,3 +605,37 @@ test('a heredoc read by gh api --input - is checked for making a repo public', (
   assert.equal(bash("gh api graphql -F query=@- <<'EOF'\nmutation { updateRepository(input: {repositoryId: \"x\", visibility: PUBLIC}) { clientMutationId } }\nEOF", '/work/priv'), 'deny');
   assert.equal(bash("gh api -X PATCH repos/you/priv --input - <<'EOF'\n{\"description\": \"x\"}\nEOF", '/work/priv'), 'ask');
 });
+
+// --- 0.2.0: gaps the 0.1.3 review found ---
+
+test('a comment is not code, and a quote in it hides nothing', () => {
+  // The two apostrophes used to pair up and swallow the push between them.
+  assert.equal(bash("# don't stop here\ngit push\n# it's done", '/work/pub'), 'ask');
+  assert.equal(pwsh("# don't stop here\ngit push\n# it's done", '/work/pub'), 'ask');
+  assert.equal(pwsh("<# don't #> git push <# it's #>", '/work/pub'), 'ask');
+  assert.equal(bash('git status # then; git push', '/work/pub'), null);
+  assert.equal(pwsh('git status # then; git push', '/work/pub'), null);
+});
+test('a # that does not start a word is not a comment', () => {
+  assert.equal(bash('echo a#b; git push', '/work/pub'), 'ask');
+  assert.equal(bash('echo \\ # ; git push', '/work/pub'), 'ask');
+  assert.equal(bash('[ $# -eq 0 ] && git push', '/work/pub'), 'ask');
+  assert.equal(bash('echo ${#x}; git push', '/work/pub'), 'ask');
+  // cmd.exe has no # comments.
+  assert.equal(bash('cmd /c "git status # & git push"', '/work/pub'), 'ask');
+});
+const viaCat = (body, open = "<<'EOF'") => `"$(cat ${open}\n${body}\nEOF\n)"`;
+test('the commit form git commit -m "$(cat <<\'EOF\' …)" is a message, not code', () => {
+  assert.equal(bash(`git commit -m ${viaCat('fix: ask before git push\n\ngh repo edit --visibility public is denied')}`, '/work/pub'), null);
+  assert.equal(bash(`git add -A && git commit -m ${viaCat('fix: "git push" (asks); it\'s\ngit push')} && git status`, '/work/pub'), null);
+  assert.equal(bash(`git commit -m ${viaCat('fix: ask before git push', '<<EOF')}`, '/work/pub'), null);
+});
+test('code around or inside a $(cat <<EOF) message is still analysed', () => {
+  assert.equal(bash(`git commit -m ${viaCat('fix: x')} && git push`, '/work/pub'), 'ask');
+  assert.equal(bash(`git commit -m ${viaCat('fix: $(git push)', '<<EOF')}`, '/work/pub'), 'ask');
+  // The heredoc ends at the first EOF line; what follows it runs.
+  assert.equal(bash(`git commit -m ${viaCat("fix: x\nEOF\ngit push\ncat <<'EOF'\ny")}`, '/work/pub'), 'ask');
+  assert.equal(bash(`git commit -m "$(sh <<'EOF'\ngit push\nEOF\n)"`, '/work/pub'), 'ask');
+  assert.equal(bash(`bash -c ${viaCat('git push')}`, '/work/pub'), 'ask');
+  assert.equal(bash(`bash -c ${viaCat('gh repo edit --visibility public')}`, '/work/priv'), 'deny');
+});
