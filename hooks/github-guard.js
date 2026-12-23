@@ -909,8 +909,20 @@ function handleGh(words, cwd, ctx) {
     if (['create', 'edit', 'delete', 'rename'].includes(action)) return [{ decision: 'ask', reason: `gh gist ${action}: a gist lives at a public link` }];
     return [];
   }
+  if (group === 'alias') return handleGhAlias(action, rest);
   if (group === 'api') return handleApi(args.slice(1));
   return [];
+}
+
+// `gh alias set NAME EXPANSION`: the expansion is a gh command without the gh, or a shell
+// command (`!…`, --shell). The alias can be used later, in any directory, so what it runs is
+// judged here, without looking up a repository.
+function handleGhAlias(action, rest) {
+  if (action === 'import') return [{ decision: 'ask', reason: 'gh alias import: the guard cannot see the aliases in the file' }];
+  if (action !== 'set') return [];
+  const expansion = rest.filter((w) => w === '-' || !w.startsWith('-'))[1];
+  if (expansion === '-') return [{ decision: 'ask', reason: 'gh alias set: the guard cannot see the alias it reads from stdin' }];
+  return expansion ? scanText(`gh ${expansion}\n${expansion.replace(/^!/, '')}`) : [];
 }
 
 function handleApi(a) {
@@ -956,6 +968,9 @@ function handleApi(a) {
     if (hasInput || typed.some((v) => /^[^=]*=@/.test(v))) {
       return [{ decision: 'ask', reason: 'gh api graphql: the query comes from a file or stdin, so it may change GitHub' }];
     }
+    if (fieldValues.some((v) => /^query=(\$\{?\w+\}?$|\$\(|`)/.test(v))) {
+      return [{ decision: 'ask', reason: 'gh api graphql: the query is held in a variable or a substitution, so it may change GitHub' }];
+    }
     if (/\bmutation\b/i.test(fields)) {
       if (/visibility\s*:\s*PUBLIC/i.test(fields)) return [{ decision: 'deny', reason: DENY_PUBLIC }];
       return [{ decision: 'ask', reason: 'gh api graphql: a mutation that changes GitHub' }];
@@ -970,9 +985,58 @@ function handleApi(a) {
 
 const PS_WEB = new Set(['invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm']);
 
-function handleHttp(words) {
-  const joined = words.join(' ');
-  if (!/(api|uploads)\.github\.com/i.test(joined)) return [];
+// A request body that makes a repository public (REST JSON, httpie's `private:=false`, or a
+// GraphQL mutation).
+const PUBLIC_BODY = [/"?visibility"?\s*:?[:=]\s*"?public/i, /"?private"?\s*:?[:=]\s*false/i];
+
+// curl's short options that take a value, in the same word (`-XPATCH`) or the next one.
+const CURL_VALUE_OPTIONS = 'AbcCdDeEFHKmoPQrtTuUwxXyYz';
+
+// Read the method curl uses: short options may be clustered (`-sd DATA`, `-sXPATCH`).
+function curlMethod(words) {
+  let method = null;
+  let data = false;
+  let query = false; // -G sends the data in the URL
+  for (let j = 1; j < words.length; j++) {
+    const w = words[j];
+    if (w === '--request') { method = words[++j]; continue; }
+    if (/^--request=/.test(w)) { method = w.slice(10); continue; }
+    if (/^--(data|json|form|upload-file)/.test(w)) { data = true; continue; }
+    if (w === '--get') { query = true; continue; }
+    if (!/^-[^-]/.test(w)) continue;
+    for (let i = 1; i < w.length; i++) {
+      if (w[i] === 'G') query = true;
+      if (!CURL_VALUE_OPTIONS.includes(w[i])) continue;
+      const value = i + 1 < w.length ? w.slice(i + 1) : words[++j];
+      if (w[i] === 'X') method = value;
+      else if ('dFT'.includes(w[i])) data = true;
+      break;
+    }
+  }
+  return method || (data && !query ? 'POST' : 'GET');
+}
+
+const HTTPIE_VALUE_OPTIONS = new Set([
+  '-a', '--auth', '-A', '--auth-type', '-o', '--output', '-p', '--print', '-s', '--style', '--session',
+  '--session-read-only', '--timeout', '--verify', '--proxy', '--cert', '--cert-key', '--pretty', '--boundary',
+]);
+
+// httpie: `http [METHOD] URL [ITEM…]`. Without a method, a data item (`a=b`, `a:=1`, `a@file`)
+// makes it a POST; `a==b` is a query parameter and `A:b` a header.
+function httpieMethod(words) {
+  const args = [];
+  let data = false;
+  for (let j = 1; j < words.length; j++) {
+    if (HTTPIE_VALUE_OPTIONS.has(words[j])) { j++; continue; }
+    if (words[j].startsWith('--raw')) data = true;
+    if (!words[j].startsWith('-')) args.push(words[j]);
+  }
+  if (args.length > 1 && /^[A-Za-z]+$/.test(args[0])) return args[0];
+  return data || args.slice(1).some((w) => /^[^=:@\s]+(:=|=(?!=)|@)/.test(w)) ? 'POST' : 'GET';
+}
+
+// Read the method of wget and of PowerShell's web cmdlets.
+function webMethod(words) {
   const psCmdlet = PS_WEB.has(baseName(words[0]));
   let method = null;
   let data = false;
@@ -987,15 +1051,29 @@ function handleHttp(words) {
       }
       if (p && p[1].length >= 2 && ['body', 'infile'].some((n) => n.startsWith(p[1].toLowerCase()))) { data = true; continue; }
     }
-    if (w === '-X' || w === '--request') { method = words[++j]; continue; }
-    if (/^-X./.test(w)) { method = w.slice(2); continue; }
-    if (/^--(request|method)=/i.test(w)) { method = w.split('=')[1]; continue; }
-    if (/^(-d|--data.*|--json|-F|--form.*|-T|--upload-file|--post-data.*|--body-data.*|-body)$/i.test(w) || /^--(data|json|form|post-data|body-data)/i.test(w)) data = true;
+    if (/^--method=/i.test(w)) { method = w.slice(9); continue; }
+    if (/^--(post|body)-(data|file)/i.test(w)) data = true;
   }
-  const m = String(method || (data ? 'POST' : 'GET')).toUpperCase();
+  return method || (data ? 'POST' : 'GET');
+}
+
+function handleHttp(words) {
+  const tool = baseName(words[0]);
+  const joined = words.join(' ');
+  const github = /(api|uploads)\.github\.com/i.test(joined);
+  // The URL may be held in a variable the guard cannot see.
+  const hidden = !github && !words.some((w) => /^https?:\/\//i.test(w)) && words.slice(1).some((w) => /^\$\{?[A-Za-z_]/.test(w));
+  if (!github && !hidden) return [];
+  const m = String(tool === 'curl' ? curlMethod(words) : /^https?$/.test(tool) ? httpieMethod(words) : webMethod(words)).toUpperCase();
   if (m === 'GET' || m === 'HEAD') return [];
-  if (/"?visibility"?\s*[:=]\s*"?public/i.test(joined) || /"?private"?\s*[:=]\s*false/i.test(joined)) return [{ decision: 'deny', reason: DENY_PUBLIC }];
-  return [{ decision: 'ask', reason: `${baseName(words[0])} ${m}: writes to the GitHub API` }];
+  const makesPublic = PUBLIC_BODY.some((re) => re.test(joined));
+  if (github && makesPublic) return [{ decision: 'deny', reason: DENY_PUBLIC }];
+  if (github) return [{ decision: 'ask', reason: `${tool} ${m}: writes to the GitHub API` }];
+  // Many APIs take a URL from a variable; ask only when this one looks like GitHub's.
+  if (makesPublic || words.some((w) => /^\$/.test(w) && /github|\/repos\//i.test(w))) {
+    return [{ decision: 'ask', reason: `${tool} ${m}: the URL is held in a variable and may be the GitHub API` }];
+  }
+  return [];
 }
 
 // Pattern scan for commands we cannot parse (command substitution, eval, Code Mode).
@@ -1068,9 +1146,6 @@ function readsMessageFromStdin(words) {
   return flagValue(args, ['--file', '-F']) === '-';
 }
 
-// A request body that makes a repository public (REST JSON or a GraphQL mutation).
-const PUBLIC_BODY = [/"?visibility"?\s*[:=]\s*"?public/i, /"?private"?\s*[:=]\s*false/i];
-
 function analyzeHeredocs(segs, k, dir, ctx, depth) {
   const results = [];
   const reader = heredocReader(segs, k);
@@ -1094,6 +1169,21 @@ function analyzeHeredocs(segs, k, dir, ctx, depth) {
     }
   }
   return results;
+}
+
+// `Start-Process FILE -ArgumentList …` runs FILE with those arguments.
+const START_PROCESS = new Set(['start-process', 'saps', 'start']);
+const START_PROCESS_PARAMS = [
+  'filepath', 'argumentlist', 'args', 'pspath', 'path', 'workingdirectory', 'windowstyle', 'verb', 'credential',
+  'redirectstandardinput', 'redirectstandardoutput', 'redirectstandarderror', 'environment',
+];
+function handleStartProcess(words, dir, ctx, depth) {
+  const { named, positional } = psArgs(words, START_PROCESS_PARAMS);
+  const file = named.filepath ?? named.path ?? named.pspath ?? positional.shift();
+  if (!file) return [];
+  const list = named.argumentlist ?? named.args ?? positional.shift() ?? '';
+  const cwd = named.workingdirectory === undefined ? dir : resolveDir(dir, named.workingdirectory, ctx.home);
+  return analyzeCommand(`${file} ${list.replace(/,/g, ' ')}`, cwd, ctx, true, depth + 1);
 }
 
 // PowerShell's eval.
@@ -1429,6 +1519,8 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       const inner = shellInner(name, words, dir, ctx, depth);
       // `… | pwsh -Command -` reads its command from the pipe, so go on to the pipe below.
       if (inner) { results.push(...inner); if (!pipeSource(segs, k)) return; }
+    } else if (ps && START_PROCESS.has(name) && depth < 3) {
+      results.push(...handleStartProcess(words, dir, ctx, depth));
     } else if (name === 'trap' && depth < 3) {
       const command = words.slice(1).find((w) => w !== '--');
       if (command && !command.startsWith('-')) results.push(...analyzeCommand(command, dir, ctx, false, depth + 1));

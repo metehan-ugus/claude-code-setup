@@ -789,3 +789,59 @@ test('PowerShell: showing or using a variable is not running it', () => {
   assert.equal(pwsh('$exe = Join-Path $dir tool.exe; & $exe --version', '/work/pub'), null);
   assert.equal(pwsh('. $PROFILE', '/work/pub'), null);
 });
+test('gh alias set is judged by what the alias will run', () => {
+  assert.equal(bash("gh alias set pubit 'repo edit --visibility public'", '/work/priv'), 'deny');
+  assert.equal(bash("gh alias set pubit 'repo edit --visibility public'; gh pubit", '/work/priv'), 'deny');
+  assert.equal(bash("gh alias set --clobber x '!gh repo create demo --public'", '/work/priv'), 'deny');
+  // An alias outlives this directory, so a push in it asks even from a private repo.
+  assert.equal(bash("gh alias set p '!git push'", '/work/priv'), 'ask');
+  assert.equal(bash("gh alias set --shell p 'git push'", '/work/priv'), 'ask');
+  assert.equal(bash('gh alias set p -', '/work/priv'), 'ask');
+  assert.equal(bash('gh alias import aliases.yml', '/work/priv'), 'ask');
+  assert.equal(bash("gh alias set co 'pr checkout'; gh alias list; gh alias delete co", '/work/priv'), null);
+});
+test('a GraphQL query held in a variable is analysed, or asks when unknown', () => {
+  const mutation = 'mutation { updateRepository(input: {repositoryId: "x", visibility: PUBLIC}) { clientMutationId } }';
+  assert.equal(bash(`Q='${mutation}'; gh api graphql -f query="$Q"`, '/work/priv'), 'deny');
+  assert.equal(pwsh(`$q = '${mutation}'; gh api graphql -f query=$q`, '/work/priv'), 'deny');
+  assert.equal(pwsh(`$q = @'\n${mutation}\n'@\ngh api graphql -f query="$q"`, '/work/priv'), 'deny');
+  assert.equal(bash('gh api graphql -f query="$Q"', '/work/priv'), 'ask');
+  assert.equal(bash('gh api graphql -f query="$(cat q.graphql)"', '/work/priv'), 'ask');
+  assert.equal(bash("gh api graphql -f query='query($o: String!) { user(login: $o) { id } }' -f o=\"$O\"", '/work/priv'), null);
+});
+test('an API URL held in a variable does not hide the write', () => {
+  assert.equal(bash('U=https://api.github.com/repos/you/priv; curl -X PATCH "$U" -d \'{"private":false}\'', '/work/priv'), 'deny');
+  assert.equal(pwsh('$u = "https://api.github.com/repos/you/priv"; irm $u -Method Patch -Body \'{"private":false}\'', '/work/priv'), 'deny');
+  assert.equal(bash('curl -X PATCH "$U" -d \'{"private":false}\'', '/work/priv'), 'ask');
+  assert.equal(bash('curl -X POST "$GITHUB_API/user/repos" -d @body.json', '/work/priv'), 'ask');
+  assert.equal(bash('curl -X POST "$API/orders" -d @order.json', '/work/priv'), null);
+  assert.equal(bash('curl -X POST https://example.com/x -H "$AUTH" -d \'{"private":false}\'', '/work/priv'), null);
+});
+test('httpie: a positional method and request items are a write', () => {
+  assert.equal(bash('http PATCH https://api.github.com/repos/you/priv private:=false', '/work/priv'), 'deny');
+  assert.equal(bash('https PATCH api.github.com/repos/you/priv visibility=public', '/work/priv'), 'deny');
+  assert.equal(bash('http PATCH api.github.com/repos/you/priv description=x', '/work/priv'), 'ask');
+  assert.equal(bash('http -a you:token https://api.github.com/repos/you/priv/issues title=x', '/work/priv'), 'ask');
+  assert.equal(bash('http https://api.github.com/search/repositories q==guard Accept:application/json', '/work/priv'), null);
+  assert.equal(bash('http GET https://api.github.com/repos/you/priv', '/work/priv'), null);
+});
+test('Start-Process runs its -ArgumentList', () => {
+  assert.equal(pwsh('Start-Process gh -ArgumentList "repo edit --visibility public"', '/work/priv'), 'deny');
+  assert.equal(pwsh("Start-Process gh -ArgumentList 'repo', 'edit', '--visibility', 'public' -Wait", '/work/priv'), 'deny');
+  assert.equal(pwsh("Start-Process -FilePath git -ArgumentList 'push' -NoNewWindow", '/work/pub'), 'ask');
+  assert.equal(pwsh('saps git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('start git push -WorkingDirectory /work/pub', '/work/priv'), 'ask');
+  assert.equal(pwsh("Start-Process pwsh -ArgumentList '-Command', 'git push'", '/work/pub'), 'ask');
+  assert.equal(pwsh('Start-Process notepad.exe; Start-Process https://github.com/you/pub', '/work/pub'), null);
+});
+test('curl: clustered and glued short options are read', () => {
+  const url = 'https://api.github.com/repos/you/priv';
+  assert.equal(bash(`curl -sd '{"private":false}' ${url}`, '/work/priv'), 'deny');
+  assert.equal(bash(`curl -d'{"visibility":"public"}' ${url}`, '/work/priv'), 'deny');
+  assert.equal(bash(`curl -d@body.json ${url}`, '/work/priv'), 'ask');
+  assert.equal(bash(`curl -sXPATCH ${url}`, '/work/priv'), 'ask');
+  assert.equal(bash(`curl -sSLX DELETE ${url}`, '/work/priv'), 'ask');
+  assert.equal(bash(`curl -sSfL -o data.json ${url}`, '/work/priv'), null);
+  assert.equal(bash(`curl -sH 'Accept: application/json' -odX.json ${url}`, '/work/priv'), null);
+  assert.equal(bash('curl -sG -d q=guard https://api.github.com/search/repositories', '/work/priv'), null);
+});
