@@ -118,7 +118,26 @@ To use it, copy `github-guard.js` to `~/.claude/hooks/` and merge
 `~/.claude/settings.json`, replacing `<home>` with your home directory. It
 needs `git` and an authenticated `gh` on `PATH`.
 
-Limits: it reads command text, so a determined script can still reach GitHub in
+### Unattended runs
+
+A question is useless when nobody is there to answer it: an autonomous
+overnight run stops at the first public push and waits until morning. For such
+a run, put an `unattended.json` next to the installed hook with the time you
+will be back:
+
+```json
+{ "until": "2030-01-31T08:00:00+01:00" }
+```
+
+Until then every **ask** becomes a **deny** whose message tells the assistant to
+skip the step, not to work around it, and to list it in its report. After that
+time the guard asks again by itself, so forgetting to remove the file is
+harmless. The file can only make the guard stricter. If it is missing, broken or
+has no valid time, the guard asks as usual.
+
+### Limits
+
+It reads command text, so a determined script can still reach GitHub in
 ways it does not recognise. It is a seatbelt for an assistant that is trying to
 follow the rules, not a sandbox.
 

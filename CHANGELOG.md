@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- GitHub guard: unattended mode. While `unattended.json` next to the hook holds
+  a time in the future, a question becomes a denial that tells the assistant to
+  skip the step and report it, so an autonomous run does not stop at a prompt
+  nobody answers.
+
 ### Security
 
 The gaps the reviewer found during 0.1.3. Each let a push or another public

@@ -90,4 +90,54 @@ test('e2e: broken input on an unrelated call stays quiet', () => {
   assert.equal(r.stdout, '');
 });
 
+// Unattended mode: a copy of the hook with an unattended.json next to it.
+function runUnattended(settings, input) {
+  const dir = fs.mkdtempSync(path.join(tmp, 'hooks-'));
+  const hook = path.join(dir, 'github-guard.js');
+  fs.copyFileSync(HOOK, hook);
+  if (settings !== undefined) fs.writeFileSync(path.join(dir, 'unattended.json'), settings);
+  const r = spawnSync(process.execPath, [hook], {
+    input: typeof input === 'string' ? input : JSON.stringify(input),
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
+}
+const inHours = (h) => JSON.stringify({ until: new Date(Date.now() + h * 3600e3).toISOString() });
+const asks = { tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: ghost };
+
+test('unattended: a question becomes a denial that says to skip the step', () => {
+  const out = runUnattended(inHours(1), asks);
+  assert.equal(out.permissionDecision, 'deny');
+  assert.match(out.permissionDecisionReason, /git push/);
+  assert.match(out.permissionDecisionReason, /skip this step/i);
+  assert.doesNotMatch(out.permissionDecisionReason, /do you approve/i);
+});
+
+test('unattended: once the time has passed, the guard asks again', () => {
+  assert.equal(runUnattended(inHours(-1), asks).permissionDecision, 'ask');
+});
+
+test('unattended: without a readable time the guard asks as usual', () => {
+  for (const settings of [undefined, '', '{not json', '{}', 'null', '{"until":"tomorrow"}', '{"until":99999999999999}']) {
+    assert.equal(runUnattended(settings, asks).permissionDecision, 'ask', String(settings));
+  }
+});
+
+test('unattended: a file saved with a byte order mark is read', () => {
+  assert.equal(runUnattended('\uFEFF' + inHours(1), asks).permissionDecision, 'deny');
+});
+
+test('unattended: input the guard cannot read is denied too', () => {
+  assert.equal(runUnattended(inHours(1), '{not json git push').permissionDecision, 'deny');
+});
+
+test('unattended: other answers do not change', () => {
+  const call = (command, cwd) => ({ tool_name: 'Bash', tool_input: { command }, cwd });
+  assert.equal(runUnattended(inHours(1), call('git status', ghost)), null);
+  assert.equal(runUnattended(inHours(1), call('git push', gitlab)), null);
+  const makePublic = call('gh repo edit --visibility public', priv);
+  assert.deepEqual(runUnattended(inHours(1), makePublic), runUnattended(undefined, makePublic));
+});
+
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

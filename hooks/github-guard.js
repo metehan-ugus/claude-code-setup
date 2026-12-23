@@ -5,9 +5,12 @@
 //   comment, release, gist, fork, delete, API writes) asks for confirmation, in every
 //   permission mode including bypassPermissions.
 // - Private work (private repos, reads) passes through untouched.
+// - While nobody is there to answer (unattended.json, see whenUnattended), a question becomes
+//   a denial.
 // No dependencies. Works on Windows, macOS and Linux with Node 18+.
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -1772,6 +1775,27 @@ function realRun(cmd, args) {
   return { code: r.status === null ? -1 : r.status, stdout: r.stdout || '' };
 }
 
+// Unattended mode. A question nobody answers stops an autonomous run until morning. While
+// `unattended.json` next to this file holds a time in the future (`{ "until": "<ISO time>" }`),
+// a question becomes a denial, so the assistant skips the step and goes on. It can only make
+// the guard stricter; without a readable time, or once it has passed, the guard asks as usual.
+function whenUnattended(result) {
+  if (result.decision !== 'ask') return result;
+  let until;
+  try {
+    const text = fs.readFileSync(path.join(__dirname, 'unattended.json'), 'utf8').replace(/^\uFEFF/, '');
+    until = JSON.parse(text).until;
+  } catch {
+    return result;
+  }
+  if (typeof until !== 'string' || !(Date.now() < Date.parse(until))) return result;
+  const what = result.reason.replace(/[.;]? do you approve[^?]*\?$/i, '');
+  return {
+    decision: 'deny',
+    reason: `${what}. Nobody is there to approve it (unattended until ${until}). Skip this step, do not work around it, list it in your report, and go on with other work.`,
+  };
+}
+
 function main() {
   let raw = '';
   process.stdin.setEncoding('utf8');
@@ -1787,6 +1811,7 @@ function main() {
         ? { decision: 'ask', reason: `GitHub guard failed (${e.message}); do you approve this step?` }
         : { decision: null };
     }
+    result = whenUnattended(result);
     if (result.decision) {
       process.stdout.write(JSON.stringify({
         hookSpecificOutput: {
