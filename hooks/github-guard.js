@@ -1127,7 +1127,7 @@ function handleHttp(words) {
   if (github && makesPublic) return [{ decision: 'deny', reason: DENY_PUBLIC }];
   if (github) return [{ decision: 'ask', reason: `${tool} ${m}: writes to the GitHub API` }];
   // Many APIs take a URL from a variable; ask only when this one looks like GitHub's.
-  if (makesPublic || words.some((w) => /^\$/.test(w) && /github|\/repos\//i.test(w))) {
+  if (makesPublic || words.some((w) => /^\$\{?\w*(github|gh_)|^\$.*\/(repos|gists)(\/|\?|$)/i.test(w))) {
     return [{ decision: 'ask', reason: `${tool} ${m}: the URL is held in a variable and may be the GitHub API` }];
   }
   return [];
@@ -1616,7 +1616,10 @@ function analyzeLine(command, cwd, outer, ps, depth) {
   // or gh. In PowerShell a variable on its own is only shown.
   const hiddenCommand = (seg, words, name, here, local) => {
     const runsText = name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name));
-    if (runsText && words.length === 2 && isUnknownVar(ctx.vars, words[1])) {
+    // `V=$(program); eval "$V"` is `eval "$(program)"`, the usual way to load settings; the
+    // text of the substitution has been scanned.
+    const loaded = !ps && (ctx.vars.get(words[1]?.replace(/\W/g, '')) || []).includes(null);
+    if (runsText && words.length === 2 && !loaded && isUnknownVar(ctx.vars, words[1])) {
       return [{ decision: 'ask', reason: `${name} runs a command held in ${words[1]}, which the guard cannot see` }];
     }
     if (!isUnknownVar(ctx.vars, words[0])) return [];
@@ -1633,7 +1636,8 @@ function analyzeLine(command, cwd, outer, ps, depth) {
   // variables have been filled in.
   const runSegment = (seg, k, expanded) => {
     const info = { chdir: [], env: {} };
-    const plain = stripPrefixes(tokenize(seg, ps), info);
+    const tokens = tokenize(seg, ps);
+    const plain = stripPrefixes(tokens, info);
     const words = ps ? psCommandWords(plain) : plain;
     if (!words.length) return;
     const here = info.chdir.reduce((d, p) => resolveDir(d, p, ctx.home), dir);
@@ -1656,7 +1660,9 @@ function analyzeLine(command, cwd, outer, ps, depth) {
       const command = words.slice(1).find((w) => w !== '--');
       if (command && !command.startsWith('-')) results.push(...analyzeCommand(command, here, local, false, depth + 1));
     }
-    if (!expanded) results.push(...hiddenCommand(seg, words, name, here, local));
+    // In `n=$(cat $f)` the words after the assignment are still inside the substitution.
+    const lead = tokens.slice(0, tokens.length - plain.length).join(' ');
+    if (!expanded && !/\$\(|`/.test(lead)) results.push(...hiddenCommand(seg, words, name, here, local));
     // A shell (or iex) reading a pipe runs what the commands before it print.
     const pipeRunner = (SHELLS.has(name) && name !== 'cmd') || (ps && EXPRESSION_RUNNERS.has(name) && words.length === 1);
     const sources = pipeRunner && depth < 3 ? pipeSource(segs, k) : null;

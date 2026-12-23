@@ -963,3 +963,21 @@ test('git subtree push is a push', () => {
   assert.equal(bash('git subtree push --prefix=dist origin gh-pages', '/work/priv'), null);
   assert.equal(bash('git subtree split --prefix=push; git subtree pull --prefix=lib up main', '/work/pub'), null);
 });
+test('variables: everyday forms found in real use stay quiet', () => {
+  // Same as `eval "$(node env.mjs)"`, the usual way to load settings a program prints.
+  assert.equal(bash('ENV=$(node env.mjs) && eval "$ENV" && unset ENV', '/work/pub'), null);
+  assert.equal(bash('eval "$(ssh-agent -s)"', '/work/pub'), null);
+  // $f is an argument inside $( … ), not the command.
+  assert.equal(bash('n=$(cat $f | grep -c x); echo $n', '/work/pub'), null);
+  assert.equal(bash('for f in *; do b=$(basename $f); done', '/work/pub'), null);
+  assert.equal(bash('A=$(echo $S | cut -d" " -f1)', '/work/pub'), null);
+  // "github" in the path of another API.
+  assert.equal(bash('curl -X POST "$B/applications/private-github-app" -d @app.json', '/work/pub'), null);
+});
+test('variables: the same forms still ask when they push', () => {
+  assert.equal(bash('ENV=$(echo "git push"); eval "$ENV"', '/work/pub'), 'ask');
+  assert.equal(bash('n=$(git push); echo $n', '/work/pub'), 'ask');
+  assert.equal(bash('A=1 $CMD', '/work/pub'), 'ask');
+  assert.equal(bash('curl -X POST "$B/repos/you/pub/issues" -d @i.json', '/work/priv'), 'ask');
+  assert.equal(bash('curl -X POST "$GH_API/gists" -d @i.json', '/work/priv'), 'ask');
+});
