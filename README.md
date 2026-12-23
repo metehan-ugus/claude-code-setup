@@ -66,21 +66,29 @@ JSON on stdin; the hook answers with `deny`, `ask`, or nothing.
 
 | Decision | When |
 |---|---|
-| **deny** | Making a repo public: `gh repo edit --visibility public`, `gh repo create --public`, or the same through `gh api`, `curl` or a GitHub MCP tool. Only the repository owner does this. |
-| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release` writes when origin or upstream is public, gists, forks, repo deletes, renames, archives and settings edits of a public repo (or one whose visibility cannot be checked; a rename targets the repo given with `--repo`, or the current one), `gh api` and `curl` writes to the GitHub API, GraphQL mutations (and GraphQL queries read from a file or stdin, which it cannot see), GitHub MCP write tools. |
+| **deny** | Making a repo public: `gh repo edit --visibility public`, `gh repo create --public`, or the same through `gh api`, `curl`, a `gh` alias or a GitHub MCP tool. Only the repository owner does this. |
+| **ask** | A change that may reach public GitHub content: `git push` to a public repo (or one whose visibility cannot be checked), `gh pr/issue/release/workflow/run/label` writes when origin or upstream is public, gists, forks, repo deletes, renames, archives and settings edits of a public repo (or one whose visibility cannot be checked; a rename targets the repo given with `--repo`, or the current one), `gh api` and `curl` writes to the GitHub API, GraphQL mutations (and GraphQL queries it cannot see: read from a file or stdin, or held in an unknown variable), a command held in a variable whose value it cannot see, GitHub MCP write tools. |
 | nothing | Reads, private repos, non-GitHub remotes, everything else. |
 
 How it works:
 
 - It splits the command into simple commands on `;`, `&&`, `|` and newlines,
-  respecting quotes, and follows `cd`, `git -C`, `bash -c` (also inside a flag
+  respecting quotes and comments, and follows `cd`, `bash -c` (also inside a flag
   cluster such as `-lc`), `pwsh -Command` and `pwsh -EncodedCommand`.
 - It finds a command wherever the shell starts one: after `if`, `then`,
-  `do`, `else` and `!`; behind `sudo`, `env`, `nice`, `timeout` and `xargs`;
-  in PowerShell after an assignment (`$r = git push`), inside `( … )` and
-  script blocks run with `&` or `.`; and behind a `git -c alias.x=…` alias.
-  A `cd` inside a Bash subshell `( … )` ends with it; `pushd`/`popd` and
-  `cd -` are followed.
+  `do`, `else` and `!`, in a `case` branch and in `trap '…'`; behind `sudo`,
+  `env`, `nice`, `timeout`, `xargs`, `stdbuf`, `setsid`, `flock`,
+  `find -exec` and `wsl`; in PowerShell after an assignment
+  (`$r = git push`), inside any `( … )` or `{ … }`, and in
+  `Start-Process -ArgumentList`; and behind a `git -c alias.x=…` alias.
+- Variables the command sets are followed: `CMD='git push'; $CMD` is a push.
+  The guard does not know which branch of an `if` runs, so a variable keeps
+  every value it was given, and each one is checked next to the text as
+  written. A known value can add a question, never remove one.
+- It checks the directory and repository the command really uses: `git -C`,
+  `--git-dir`, `GIT_DIR`, `GH_REPO`, `env -C`, `pushd`/`popd` and `cd -` are
+  followed, and a `cd` in a subshell, in a pipe or in the background ends
+  there.
 - Flags are read the way the program reads them: `--flag value` and
   `--flag=value`, the last of a repeated flag, pflag booleans such as
   `--public=true`, and PowerShell's `-Param:value` and abbreviations.
@@ -98,7 +106,8 @@ How it works:
 - Text that reaches a shell is code: what `echo`, `printf`, a PowerShell
   string or a subshell prints into `bash` or `iex`, and a script the same
   command writes and then runs (`cat > f.sh <<'EOF' … EOF` then `sh f.sh`,
-  `source f.sh` or `./f.sh`). If it cannot see all of such a script, it asks.
+  `source f.sh` or `./f.sh`; `Set-Content` or `Out-File` then `./p.ps1`). If
+  it cannot see all of such a script, it asks.
 - Commands it cannot parse (command substitution, `eval`, `Invoke-Expression`,
   REPL code) are scanned with patterns and lean towards asking. Only the part
   the shell runs is scanned: quoted text such as a commit message is data,

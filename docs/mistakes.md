@@ -293,3 +293,29 @@ directory it is in, it asks. Released in 0.1.3 under Security.
 command look like?". And review a fix as hard as the code it fixes: here
 the fixes added their own bypasses, and only a second, independent review
 found them.
+
+## 12. Closing the gaps made the guard ask too often
+
+**What happened.** The 0.1.3 review left seven groups of gaps. While fixing
+them for 0.2.0, the guard learned to ask when a command is held in a variable
+it cannot see. Every test passed, and the change would have been a nuisance:
+`ENV=$(node env.mjs) && eval "$ENV"`, a normal way to load settings, asked
+every time.
+
+**How it was noticed.** The tests only held cases somebody had thought of.
+So about 32,000 commands from daily use were replayed through the old and the
+new version, and every changed answer was read. In private repos the new
+version asked 57 new questions; 50 of them were that one `eval` form. The
+others showed two real parsing errors: an argument inside `$( … )` was taken
+for the command, and an unrelated API was taken for GitHub because its path
+contained the word.
+
+**Fix.** The three cases got tests and a fix, and the replay went down to 3
+new questions, all of them commands the guard really cannot see. The replay
+also confirmed the fix for the opposite mistake: 9 questions disappeared.
+Each had come from the fallback that scans text the guard cannot parse, and
+the new version reads those commands properly.
+
+**Lesson.** Tests show that a rule catches what it should. Only real use shows
+what else it catches. Before releasing a stricter guard, replay real commands
+and read the difference.

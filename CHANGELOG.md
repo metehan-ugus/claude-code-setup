@@ -6,6 +6,40 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+The gaps the reviewer found during 0.1.3. Each let a push or another public
+change run without a question, or a repo become public without a deny.
+
+- GitHub guard: PowerShell commands inside any block or group are found
+  (`if (…) { git push }`, `try`, `foreach`, `ForEach-Object`,
+  `Invoke-Command`, `[void](…)`), and so is a script written with
+  `Set-Content`, `Add-Content`, `Out-File`, `Tee-Object` or `New-Item` and
+  then run, or read back into `iex`.
+- GitHub guard: Bash `case` branches, `trap '…'` and commands held in a
+  variable (`CMD='git push'; $CMD`, `bash -c "$cmd"`) are analysed. A command
+  in a variable the guard cannot see asks.
+- GitHub guard: making a repo public is also denied through `gh alias set`, a
+  GraphQL query or API URL held in a variable, httpie's positional method
+  (`http PATCH …`), `Start-Process gh -ArgumentList …` and curl's clustered
+  options (`-sd`, `-sXPATCH`, `-d@file`).
+- GitHub guard: the right directory and repo are checked with `env -C`,
+  `sudo -D`, `git --git-dir`, `GIT_DIR`, `GH_REPO`, a `cd` that runs in the
+  background or in a pipe, and an SSH URL with a port
+  (`ssh://git@ssh.github.com:443/…`).
+- GitHub guard: `stdbuf`, `setsid`, `flock`, `find -exec` and `wsl` no longer
+  hide the command they run, and `gh repo sync`, `gh workflow`, `gh run` and
+  `gh label` writes and `git subtree push` are checked.
+- GitHub guard: `#` comments (and `<# … #>`) are dropped before parsing. Two
+  apostrophes in comments (`# don't … # it's`) used to pair up and hide the
+  push between them.
+
+### Fixed
+
+- GitHub guard: Claude Code's own commit form
+  (`git commit -m "$(cat <<'EOF' … EOF)"`) no longer asks or denies when the
+  message mentions a push or a visibility change.
+
 ### Changed
 
 - Example CLAUDE.md layers match the live setup again: routine decisions go to

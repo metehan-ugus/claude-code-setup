@@ -112,29 +112,50 @@ has a test and asks.
   and a heredoc body given to `gh api --input -`
   ([mistake 11](docs/mistakes.md#11-the-guard-looked-for-commands-only-at-the-start))
 
-## Next: guard gaps found in the 0.1.3 review
+## Guard gaps found in the 0.1.3 review (0.2.0)
 Found by the reviewer sub-agent while reviewing the 0.1.3 fixes. Acceptance:
 each case has a test and asks (or denies, where it makes a repo public).
-- [ ] PowerShell scripts written with cmdlets and then run:
+- [x] PowerShell scripts written with cmdlets and then run:
   `Set-Content p.ps1 '…'; ./p.ps1`, `… | Out-File p.ps1`,
   `Get-Content p.ps1 | iex`
-- [ ] PowerShell blocks: `if (…) { git push }`, `try { … }`, `foreach`,
+- [x] PowerShell blocks: `if (…) { git push }`, `try { … }`, `foreach`,
   `ForEach-Object { … }`, `Invoke-Command -ScriptBlock`, `[void](git push)`,
   `Write-Output (git push)`
-- [ ] Bash: `case … esac` branches, `trap '…' EXIT`, a command held in a
+- [x] Bash: `case … esac` branches, `trap '…' EXIT`, a command held in a
   variable (`$CMD`, `bash -c "$cmd"`)
-- [ ] Deny paths the guard cannot see: `gh alias set` then the alias, a
+- [x] Deny paths the guard cannot see: `gh alias set` then the alias, a
   GraphQL query or API URL held in a variable, httpie's positional method,
   `Start-Process gh -ArgumentList …`, curl's `-sd` and `-d@file`
-- [ ] The wrong directory or repo: `env -C`, `git --git-dir`, `GIT_DIR=`,
+- [x] The wrong directory or repo: `env -C`, `git --git-dir`, `GIT_DIR=`,
   `cd x & …` (runs in the background), and a push URL with a port
   (`ssh://git@ssh.github.com:443/…`)
-- [ ] Wrappers and writers not covered: `stdbuf`, `setsid`, `flock`,
+- [x] Wrappers and writers not covered: `stdbuf`, `setsid`, `flock`,
   `find -exec`, `wsl`, `gh repo sync`, `gh workflow run`,
   `git subtree push`
-- [ ] False alarm: Claude Code's own commit form
+- [x] False alarm: Claude Code's own commit form
   `git commit -m "$(cat <<'EOF' … EOF)"` asks when the message mentions a
   push
+- [x] Check for new false alarms: about 32,000 commands from daily use were
+  replayed through 0.1.3 and the new version. The first run asked 57 new
+  questions in private repos; after three fixes it asks 3. 300,000 damaged
+  copies of those commands caused no crash.
+
+## Next: gaps found while fixing these
+Seen while working on 0.2.0 and left out of it. Same acceptance: a failing
+test first, then a decision of ask or deny.
+- [ ] SSH host aliases: a remote such as `git@github-work:you/repo.git` is not
+  recognised as GitHub, so a push to it passes
+- [ ] Git aliases already in the git config (`git config alias.p push`, then
+  `git p`)
+- [ ] A shell on another machine: `ssh host 'git push'`
+- [ ] Scripts the guard loses track of: renamed (`mv f.sh g.sh; sh g.sh`),
+  written with a .NET call (`[IO.File]::WriteAllText`), or read back with
+  `bash -c "$(cat f.sh)"`
+- [ ] Commands in a Bash array (`"${cmd[@]}"`) or built with
+  `[scriptblock]::Create`
+- [ ] `{ cd x; } &`: the directory change is kept although the group runs in
+  the background
+- [ ] Commands nested more than three shells deep pass without a question
 
 ## 7. Sub-agent example (optional)
 Not required for applications; revisit after milestones 1–6 are done.
