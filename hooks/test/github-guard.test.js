@@ -898,3 +898,68 @@ test('a push URL with a port is still GitHub', () => {
   assert.equal(bash('git push https://github.com:443/you/pub main', '/work/priv'), 'ask');
   assert.equal(bash('git push ssh://git@ssh.github.com:443/you/priv.git main', '/work/pub'), null);
 });
+test('wrappers: stdbuf, setsid and flock run the command after them', () => {
+  for (const command of [
+    'stdbuf -oL git push',
+    'stdbuf -o L -e 0 git push',
+    'stdbuf --output=L git push',
+    'setsid git push',
+    'setsid -w git push',
+    'flock /tmp/l git push',
+    'flock -n /tmp/l git push',
+    'flock -w 5 /tmp/l git push',
+    "flock /tmp/l -c 'git push'",
+    "flock -n /tmp/l --command 'git push'",
+  ]) assert.equal(bash(command, '/work/pub'), 'ask', command);
+  assert.equal(bash("flock /tmp/l -c 'gh repo edit --visibility public'", '/work/priv'), 'deny');
+  assert.equal(bash('flock -n /tmp/l git push', '/work/priv'), null);
+  assert.equal(bash('stdbuf -oL npm test', '/work/pub'), null);
+});
+test('find -exec runs a command', () => {
+  assert.equal(bash("find . -name '*.md' -exec git push \\;", '/work/pub'), 'ask');
+  assert.equal(bash("find . -type d -execdir git push ';'", '/work/pub'), 'ask');
+  assert.equal(bash("find . -exec sh -c 'git push' \\;", '/work/pub'), 'ask');
+  assert.equal(bash("find . -exec echo {} \\; -exec git push \\;", '/work/pub'), 'ask');
+  assert.equal(bash("find . -name x -ok gh repo edit --visibility public \\;", '/work/priv'), 'deny');
+  assert.equal(bash("find . -name '*.js' -exec grep -l 'git push' {} +", '/work/pub'), null);
+  assert.equal(bash("find . -name 'git push'", '/work/pub'), null);
+});
+test('wsl runs a command', () => {
+  assert.equal(pwsh('wsl git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('wsl -- git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('wsl.exe -d Ubuntu -u root -e git push', '/work/pub'), 'ask');
+  assert.equal(pwsh("wsl bash -c 'git push'", '/work/pub'), 'ask');
+  assert.equal(pwsh('wsl --cd /work/pub git push', '/work/priv'), 'ask');
+  assert.equal(bash('wsl gh repo edit --visibility public', '/work/priv'), 'deny');
+  assert.equal(pwsh('wsl --list --verbose; wsl --shutdown; wsl', '/work/pub'), null);
+  assert.equal(pwsh('wsl ls -la', '/work/pub'), null);
+});
+test('gh repo sync asks when it updates a public repo', () => {
+  assert.equal(bash('gh repo sync you/pub', '/work/priv'), 'ask');
+  assert.equal(bash('gh repo sync you/pub --source other/x --branch main', '/work/priv'), 'ask');
+  assert.equal(bash('gh repo sync you/priv', '/work/pub'), null);
+  // Without a destination it only updates the local clone.
+  assert.equal(bash('gh repo sync', '/work/pub'), null);
+});
+test('gh workflow, run and label: reading is quiet, changing a public repo asks', () => {
+  for (const command of [
+    'gh workflow run ci.yml', 'gh workflow disable ci.yml', 'gh workflow enable ci.yml',
+    'gh run rerun 1', 'gh run cancel 1', 'gh run delete 1', 'gh label create bug', 'gh label delete bug --yes',
+  ]) {
+    assert.equal(bash(command, '/work/pub'), 'ask', command);
+    assert.equal(bash(command, '/work/priv'), null, command);
+  }
+  for (const command of [
+    'gh workflow list', 'gh workflow view ci.yml', 'gh run list', 'gh run view 1 --log', 'gh run watch 1',
+    'gh run download 1', 'gh label list',
+  ]) assert.equal(bash(command, '/work/pub'), null, command);
+  assert.equal(bash('gh workflow run ci.yml -R you/pub', '/work/priv'), 'ask');
+});
+test('git subtree push is a push', () => {
+  assert.equal(bash('git subtree push --prefix=dist origin gh-pages', '/work/pub'), 'ask');
+  assert.equal(bash('git subtree --prefix=dist push origin gh-pages', '/work/pub'), 'ask');
+  assert.equal(bash('git subtree --prefix dist push origin gh-pages', '/work/pub'), 'ask');
+  assert.equal(bash('git subtree push -P dist https://github.com/you/pub.git main', '/work/priv'), 'ask');
+  assert.equal(bash('git subtree push --prefix=dist origin gh-pages', '/work/priv'), null);
+  assert.equal(bash('git subtree split --prefix=push; git subtree pull --prefix=lib up main', '/work/pub'), null);
+});

@@ -12,7 +12,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd']);
-const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'xargs']);
+const WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'time', 'nohup', 'nice', 'timeout', 'xargs', 'stdbuf', 'setsid', 'flock']);
 const CD = new Set(['cd', 'pushd', 'set-location', 'sl', 'chdir', 'push-location']);
 const POPD = new Set(['popd', 'pop-location']);
 const HTTP = new Set(['curl', 'wget', 'http', 'https', 'invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm']);
@@ -403,12 +403,14 @@ const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', 
 
 // Options of a wrapper that take the next word as their value, so that word is not the
 // command. `positional` is how many words the wrapper itself takes before the command
-// (the duration of `timeout`).
+// (the duration of `timeout`, the lock file of `flock`).
 const WRAPPER_ARGS = {
   sudo: { values: ['-u', '-g', '-p', '-C', '-D', '-U', '-r', '-t', '--user', '--group', '--prompt', '--chdir'] },
   env: { values: ['-u', '-C', '--unset', '--chdir'] },
   nice: { values: ['-n', '--adjustment'] },
   timeout: { values: ['-s', '-k', '--signal', '--kill-after'], positional: 1 },
+  stdbuf: { values: ['-i', '-o', '-e', '--input', '--output', '--error'] },
+  flock: { values: ['-w', '-E', '--wait', '--timeout', '--conflict-exit-code'], positional: 1 },
   xargs: {
     values: ['-a', '-d', '-E', '-I', '-L', '-n', '-P', '-s', '--arg-file', '--delimiter', '--eof',
       '--replace', '--max-lines', '--max-args', '--max-procs', '--max-chars', '--process-slot-var'],
@@ -448,6 +450,8 @@ function stripPrefixes(words, info = { chdir: [], env: {} }) {
         i += spec.values.includes(words[i]) ? 2 : 1;
       }
       i += spec.positional || 0;
+      // `flock FILE -c 'git push'` gives the command to a shell.
+      if (name === 'flock' && /^(-c|--command)$/.test(words[i] || '')) return ['sh', '-c', ...words.slice(i + 1)];
       continue;
     }
     break;
@@ -763,6 +767,18 @@ function checkSlug(ctx, slug, what) {
 
 // ---------- per-command handlers ----------
 
+// `git subtree push` takes the repository and the ref as `git push` does; its options may stand
+// before the verb. Returns those arguments, or null for another subtree command.
+const SUBTREE_VALUE_OPTIONS = new Set(['-P', '--prefix', '-b', '--branch', '-m', '--message', '--annotate', '--onto']);
+function subtreePushArgs(args) {
+  const rest = [];
+  for (let j = 0; j < args.length; j++) {
+    if (SUBTREE_VALUE_OPTIONS.has(args[j])) j++;
+    else if (!args[j].startsWith('-')) rest.push(args[j]);
+  }
+  return rest[0] === 'push' ? rest.slice(1) : null;
+}
+
 function handleGit(words, cwd, ctx, depth = 0) {
   let i = 1;
   let dir = cwd;
@@ -791,8 +807,9 @@ function handleGit(words, cwd, ctx, depth = 0) {
     if (alias.startsWith('!')) return analyzeCommand([alias.slice(1), ...rest].join(' '), dir, inner, false, depth + 1);
     return handleGit(['git', ...alias.split(/\s+/).filter(Boolean), ...rest], dir, inner, depth + 1);
   }
-  if (words[i] !== 'push') return [];
-  const args = words.slice(i + 1);
+  const args = words[i] === 'push' ? words.slice(i + 1)
+    : words[i] === 'subtree' ? subtreePushArgs(words.slice(i + 1)) : null;
+  if (!args) return [];
   const positionals = [];
   let repoOpt = null;
   for (let j = 0; j < args.length; j++) {
@@ -895,6 +912,9 @@ const GH_READ = {
   pr: ['list', 'view', 'status', 'checkout', 'diff', 'checks'],
   issue: ['list', 'view', 'status'],
   release: ['list', 'view', 'download'],
+  workflow: ['list', 'view'],
+  run: ['list', 'view', 'watch', 'download'],
+  label: ['list'],
 };
 
 function handleGh(words, cwd, ctx) {
@@ -905,6 +925,12 @@ function handleGh(words, cwd, ctx) {
   if (group === 'repo') {
     if (action === 'create') {
       return boolFlag(rest, '--public') ? [{ decision: 'deny', reason: DENY_PUBLIC }] : [];
+    }
+    if (action === 'sync') {
+      // Without a destination, sync updates the local clone and nothing on GitHub.
+      const dest = repoPositional(rest, ['--source', '-s', '--branch', '-b']);
+      const r = dest && checkSlug(ctx, repoSlug(dest), 'gh repo sync');
+      return r ? [r] : [];
     }
     // `gh repo rename <new-name>`: the positional is the new name, the target is --repo/-R.
     // edit, archive, unarchive and delete take the repository as their positional.
@@ -928,7 +954,7 @@ function handleGh(words, cwd, ctx) {
     }
     return [];
   }
-  if (group === 'pr' || group === 'issue' || group === 'release') {
+  if (Object.hasOwn(GH_READ, group || '')) {
     if (!action || GH_READ[group].includes(action)) return [];
     const explicit = flagValue(rest, ['--repo', '-R']);
     const slugs = explicit ? [explicit] : cwdSlugs(ctx, cwd, true);
@@ -1200,6 +1226,46 @@ function analyzeHeredocs(segs, k, dir, ctx, depth) {
     }
   }
   return results;
+}
+
+// Write words back as one Bash command in which each stays a single word.
+function quoteWords(words) {
+  return words.map((w) => `'${w.replace(/'/g, "'\\''")}'`).join(' ');
+}
+
+// `find … -exec CMD ;` runs CMD, `-execdir` in the directory of each file it finds, which the
+// guard does not know.
+function handleFind(words, dir, ctx, depth) {
+  const results = [];
+  for (let j = 1; j < words.length; j++) {
+    const m = /^-(?:exec|ok)(dir)?$/.exec(words[j]);
+    if (!m) continue;
+    let end = j + 1;
+    while (end < words.length && words[end] !== ';' && words[end] !== '+') end++;
+    results.push(...analyzeCommand(quoteWords(words.slice(j + 1, end)), m[1] ? unknownDir(dir) : dir, ctx, false, depth + 1));
+    j = end;
+  }
+  return results;
+}
+
+// `wsl [options] COMMAND` runs a command in Linux, starting in the current directory. An option
+// not listed here manages WSL itself (`--list`, `--shutdown`) and runs nothing.
+const WSL_VALUE_OPTIONS = new Set(['-d', '--distribution', '-u', '--user', '--shell-type', '--distribution-id']);
+function handleWsl(words, cwd, ctx, depth) {
+  let dir = cwd;
+  let j = 1;
+  for (; j < words.length; j++) {
+    const w = words[j];
+    if (w === '--cd') {
+      const to = words[++j] || '';
+      dir = resolveDir(dir, to.replace(/^\/mnt\/([a-z])(?=\/|$)/, '$1:'), ctx.home);
+    } else if (WSL_VALUE_OPTIONS.has(w)) j++;
+    else if (w === '--' || w === '-e' || w === '--exec') { j++; break; }
+    else if (w !== '--system' && w !== '~') break;
+  }
+  if (j >= words.length || words[j].startsWith('-')) return [];
+  // Linux's shell reads the command, so `wsl "git push"` runs git.
+  return analyzeCommand(`${words[j]} ${quoteWords(words.slice(j + 1))}`, dir, ctx, false, depth + 1);
 }
 
 // `Start-Process FILE -ArgumentList …` runs FILE with those arguments.
@@ -1580,6 +1646,10 @@ function analyzeLine(command, cwd, outer, ps, depth) {
       const inner = shellInner(name, words, here, local, depth);
       // `… | pwsh -Command -` reads its command from the pipe, so go on to the pipe below.
       if (inner) { results.push(...inner); if (!pipeSource(segs, k)) return; }
+    } else if (name === 'find' && depth < 3) {
+      results.push(...handleFind(words, here, local, depth));
+    } else if (name === 'wsl' && depth < 3) {
+      results.push(...handleWsl(words, here, local, depth));
     } else if (ps && START_PROCESS.has(name) && depth < 3) {
       results.push(...handleStartProcess(words, here, local, depth));
     } else if (name === 'trap' && depth < 3) {
