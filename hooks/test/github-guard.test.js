@@ -639,3 +639,70 @@ test('code around or inside a $(cat <<EOF) message is still analysed', () => {
   assert.equal(bash(`bash -c ${viaCat('git push')}`, '/work/pub'), 'ask');
   assert.equal(bash(`bash -c ${viaCat('gh repo edit --visibility public')}`, '/work/priv'), 'deny');
 });
+test('PowerShell: a script written with a cmdlet and then run is analysed', () => {
+  assert.equal(pwsh("Set-Content p.ps1 'git push'; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content -Path p.ps1 -Value 'git push'; & ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content -Val:'git push' -LiteralPath p.ps1; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content p.ps1 'git status', 'git push'; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("'git push' | Out-File p.ps1; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("'git push' | Set-Content p.ps1; pwsh -File p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("New-Item p.ps1 -Value 'git push'; powershell ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("@'\ngit push\n'@ | Set-Content p.ps1\n./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content p.ps1 'gh repo edit --visibility public'; ./p.ps1", '/work/priv'), 'deny');
+  assert.equal(pwsh("Set-Content p.ps1 'git status'; ./p.ps1", '/work/pub'), null);
+  assert.equal(pwsh("Set-Content notes.md 'git push'", '/work/pub'), null);
+});
+test('PowerShell: Add-Content and Out-File -Append keep what was written before', () => {
+  assert.equal(pwsh("Set-Content p.ps1 'git push'; Add-Content p.ps1 'echo done'; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content p.ps1 'git push'; 'echo done' | Out-File p.ps1 -Append; ./p.ps1", '/work/pub'), 'ask');
+});
+test('PowerShell: a written script whose content is not literal asks when it runs', () => {
+  assert.equal(pwsh("Set-Content p.ps1 ('git ' + 'push'); ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh('Set-Content p.ps1 "git $verb"; ./p.ps1', '/work/pub'), 'ask');
+  assert.equal(pwsh('Get-Date | Out-File log.txt; Get-Content log.txt', '/work/pub'), null);
+});
+test('PowerShell: a written file read into iex is analysed', () => {
+  assert.equal(pwsh("Set-Content p.ps1 'git push'; Get-Content p.ps1 | iex", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content p.ps1 'git push'; iex (Get-Content p.ps1 -Raw)", '/work/pub'), 'ask');
+  assert.equal(pwsh("Set-Content p.ps1 'git status'; iex (Get-Content p.ps1 -Raw)", '/work/pub'), null);
+});
+test('a script written outside a shell and run inside it is analysed', () => {
+  assert.equal(bash("echo 'git push' > f.sh; bash -c 'sh f.sh'", '/work/pub'), 'ask');
+  assert.equal(bash("bash -c \"echo 'git push' > f.sh\"; sh f.sh", '/work/pub'), 'ask');
+});
+test('PowerShell: a command inside a block runs', () => {
+  for (const command of [
+    'if ($true) { git push }',
+    'if (git push) { echo ok }',
+    'if ($a) { git status } else { git push }',
+    'if ($a) { git status } elseif ($b) { git push }',
+    'try { git push } catch { }',
+    'try { git status } catch { } finally { git push }',
+    'foreach ($r in 1..2) { git push }',
+    'for ($i = 0; $i -lt 2; $i++) { git push }',
+    'while ($true) { git status; git push; break }',
+    'do { git push } while ($false)',
+    'switch ($x) { 1 { git push } }',
+    'function f { git push }; f',
+    '1..2 | ForEach-Object { git push }',
+    '1..2 | % { git push }',
+    'Invoke-Command -ScriptBlock { git push }',
+    'icm { git push }',
+    'Start-Job { git push }',
+    '[void](git push)',
+    'Write-Output (git push)',
+    '$x = @(git status; git push)',
+    "if ($true) {\n  git push\n}",
+    "if ($true) { Set-Content p.ps1 'git push'; ./p.ps1 }",
+  ]) assert.equal(pwsh(command, '/work/pub'), 'ask', command);
+  assert.equal(pwsh('if ($true) { gh repo edit --visibility public }', '/work/priv'), 'deny');
+  assert.equal(pwsh('if ($true) { Set-Location /work/pub }; git push', '/work/priv'), 'ask');
+});
+test('PowerShell: a block that changes nothing public passes', () => {
+  assert.equal(pwsh('if ($true) { git push }', '/work/priv'), null);
+  assert.equal(pwsh('if ($true) { git status }', '/work/pub'), null);
+  assert.equal(pwsh("if ($true) { git commit -m 'git push later' }", '/work/pub'), null);
+  assert.equal(pwsh('Get-ChildItem | Where-Object { $_.Name -match "git push" }', '/work/pub'), null);
+  assert.equal(pwsh('Write-Host "${env:USERNAME} (git push)"', '/work/pub'), null);
+  assert.equal(pwsh('git status # later (git push)', '/work/pub'), null);
+});

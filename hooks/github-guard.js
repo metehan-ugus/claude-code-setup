@@ -433,6 +433,58 @@ function psCommandWords(words) {
   return w;
 }
 
+// PowerShell runs commands inside any { … } block and ( … ) group, wherever it stands: `if`,
+// `try`, `foreach`, `ForEach-Object`, `-ScriptBlock`, `[void](…)`, an argument. Put each
+// bracket outside strings on its own line, so every command in it starts a segment.
+// `${name}` is a variable, not a block. Returns null when there is nothing to open.
+function openPsGroups(cmd) {
+  let out = '';
+  let opened = false;
+  try {
+    for (let i = 0; i < cmd.length; i++) {
+      const c = cmd[i];
+      let end = i;
+      if (c === '`') end = i + 1;
+      else if (psHereStringEnd(cmd, i) !== -1) end = psHereStringEnd(cmd, i) - 1;
+      else if (c === "'") end = skipSingle(cmd, i);
+      else if (c === '"') end = scanDouble(cmd, i, true).end;
+      else if (c === '$' && cmd[i + 1] === '{') end = Math.max(i, cmd.indexOf('}', i));
+      else if (c === '<' && cmd[i + 1] === '#') end = cmd.includes('#>', i) ? cmd.indexOf('#>', i) + 1 : cmd.length;
+      else if (c === '#' && (i === 0 || /[\s;&|(){}]/.test(cmd[i - 1]))) end = cmd.includes('\n', i) ? cmd.indexOf('\n', i) - 1 : cmd.length;
+      if (end === i && /[(){}]/.test(c)) { out += '\n'; opened = true; continue; }
+      out += cmd.slice(i, end + 1);
+      i = end;
+    }
+  } catch (e) {
+    if (!(e instanceof Unsure)) throw e;
+    return null; // the ordinary reading already scans what it cannot parse
+  }
+  return opened ? out : null;
+}
+
+// The arguments of a PowerShell cmdlet: `-Name value`, `-Name:value` and abbreviated names,
+// for the parameters in `names` (lower case); other -Words are switches. Array items written
+// `'a', 'b'` stay one value. Returns the named values and the positional ones.
+function psArgs(words, names) {
+  const named = {};
+  const positional = [];
+  let i = 1;
+  const value = () => {
+    let v = words[i++] ?? '';
+    while (i < words.length && (v.endsWith(',') || words[i].startsWith(','))) v += words[i++];
+    return v;
+  };
+  while (i < words.length) {
+    const p = /^-([A-Za-z]+)(?::([\s\S]*))?$/.exec(words[i]);
+    if (!p) { positional.push(value()); continue; }
+    i++;
+    const given = p[1].toLowerCase();
+    const name = names.includes(given) ? given : names.find((n) => n.startsWith(given));
+    if (name) named[name] = p[2] ? p[2] : value();
+  }
+  return { named, positional };
+}
+
 function baseName(w) {
   return path.basename(String(w).replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
 }
@@ -452,6 +504,8 @@ function makeCtx(deps) {
   const run = deps.run;
   const ctx = {
     home: deps.home,
+    // Files this command writes before it may run them: resolved path -> { text, known }.
+    written: new Map(),
     git(dir, args) {
       const r = run('git', ['-C', dir, ...args]);
       return r && r.code === 0 ? String(r.stdout).trim() : null;
@@ -781,6 +835,25 @@ function scanText(text) {
   return out;
 }
 
+// Programs that print the files they are given.
+const FILE_READERS = new Set(['cat', 'get-content', 'gc', 'type']);
+
+// PowerShell cmdlets that write a file, with the parameters their positional arguments bind to.
+const PS_WRITERS = {
+  'set-content': ['path', 'value'],
+  sc: ['path', 'value'],
+  'add-content': ['path', 'value'],
+  ac: ['path', 'value'],
+  'out-file': ['filepath'],
+  'new-item': ['path'],
+  ni: ['path'],
+  'tee-object': ['filepath'],
+};
+const PS_WRITER_PARAMS = [
+  'path', 'literalpath', 'filepath', 'value', 'inputobject', 'encoding', 'width', 'stream', 'filter',
+  'include', 'exclude', 'credential', 'delimiter', 'itemtype', 'name', 'variable',
+];
+
 // Programs that only copy a heredoc to a file or to stdout.
 const PASSTHROUGH = new Set(['cat', 'tee']);
 
@@ -979,14 +1052,14 @@ function printedText(sources, ps, readWritten = () => undefined) {
     for (const doc of seg.heredocs) parts.push(doc.body);
     const words = stripPrefixes(tokenize(seg.text, ps));
     const head = baseName(words[0] || '');
-    if (!words.length || head === 'tee') continue;
+    if (!words.length || head === 'tee' || head === 'tee-object') continue;
     if (PRINTERS.has(head)) {
       let args = words.slice(1);
       while (args.length && /^-/.test(args[0])) args = args.slice(1);
       let text = args.join(' ');
       if (head === 'printf' || head === 'echo') text = text.replace(/\\n/g, '\n');
       parts.push(text);
-    } else if (head === 'cat') {
+    } else if (FILE_READERS.has(head)) {
       for (const f of words.slice(1).filter((w) => !w.startsWith('-'))) {
         const w = readWritten(f);
         if (w === undefined) { known = false; continue; }
@@ -995,6 +1068,7 @@ function printedText(sources, ps, readWritten = () => undefined) {
       }
     } else if (ps && /^['"@]/.test(seg.text.replace(/^[\s(]+/, ''))) {
       parts.push(words.join(' '));
+      if (/^[\s(@]*"[\s\S]*\$/.test(seg.text)) known = false; // "… $x …": part of it is not visible
     } else {
       known = false;
     }
@@ -1061,11 +1135,46 @@ function parenBalance(text) {
   return { opens: depth - min, closes: -min };
 }
 
+// Add text to what the guard knows of a file. `>>` keeps what was there; a file this command
+// did not write may already hold anything.
+function noteWrite(written, key, append, { text, known }) {
+  const before = written.get(key);
+  if (!append) written.set(key, { text, known });
+  else if (before) written.set(key, { text: `${before.text}\n${text}`, known: before.known && known });
+  else written.set(key, { text, known: false });
+}
+
+// What `Set-Content f 'text'`, `… | Out-File f` and the like write.
+function recordCmdletWrite(words, segs, k, written, dir, home, readWritten) {
+  const { named, positional } = psArgs(words, PS_WRITER_PARAMS);
+  const head = baseName(words[0]);
+  const slots = PS_WRITERS[head].filter((n) => named[n] === undefined && !(n !== 'value' && named.literalpath !== undefined));
+  positional.slice(0, slots.length).forEach((v, i) => { named[slots[i]] = v; });
+  const base = named.literalpath ?? named.path ?? named.filepath;
+  const file = named.name !== undefined && /^(new-item|ni)$/.test(head) ? path.join(base || '.', named.name) : base;
+  if (!file) return;
+  const literal = named.value ?? named.inputobject;
+  let printed;
+  if (literal !== undefined) {
+    // An array writes one line per item. The tokenizer dropped the quotes, so also read the
+    // value whole: the comma may be part of the text.
+    const text = literal.replace(/(`r)?`n/g, '\n');
+    printed = {
+      text: text.includes(',') ? `${text}\n${text.replace(/,/g, '\n')}` : text,
+      known: !/[$(]/.test(literal) && positional.length <= slots.length,
+    };
+  } else printed = printedText(pipeSource(segs, k) || [], true, readWritten);
+  const append = /^(add-content|ac)$/.test(head) || words.some((w) => /^-ap/i.test(w));
+  noteWrite(written, resolveDir(dir, file, home), append, printed);
+}
+
 // Record what segment k writes to files, so a later `sh f.sh` in the same command can be read.
 function recordWrites(segs, k, ps, written, dir, home, readWritten) {
   const seg = segs[k];
-  const words = stripPrefixes(tokenize(seg.text, ps));
+  const plain = stripPrefixes(tokenize(seg.text, ps));
+  const words = ps ? psCommandWords(plain) : plain;
   const head = baseName(words[0] || '');
+  if (ps && Object.hasOwn(PS_WRITERS, head)) recordCmdletWrite(words, segs, k, written, dir, home, readWritten);
   const targets = redirectTargets(seg.text, '>');
   if (head === 'tee') {
     const append = words.includes('-a') || words.includes('--append');
@@ -1077,17 +1186,7 @@ function recordWrites(segs, k, ps, written, dir, home, readWritten) {
   const piped = (head === 'cat' || head === 'tee') && pipeSource(segs, k);
   if (piped) sources = [...piped, ...sources];
   const printed = printedText(sources, ps, readWritten);
-  for (const t of targets) {
-    const key = resolveDir(dir, t.word, home);
-    const before = written.get(key);
-    // `>>` adds to the file: keep what was there. A file this command did not write may
-    // already hold anything.
-    if (t.append) {
-      written.set(key, before
-        ? { text: `${before.text}\n${printed.text}`, known: before.known && printed.known }
-        : { text: printed.text, known: false });
-    } else written.set(key, { text: printed.text, known: printed.known });
-  }
+  for (const t of targets) noteWrite(written, resolveDir(dir, t.word, home), t.append, printed);
 }
 
 // A directory that git and gh cannot resolve, so the push target counts as unknown.
@@ -1095,16 +1194,32 @@ function unknownDir(dir) {
   return path.join(dir, '?unknown directory?');
 }
 
+// Read a command and return what it would change. PowerShell is read twice: as written, and
+// with its blocks and groups opened. The first reading keeps arguments such as
+// `--visibility ('pub' + 'lic')` whole, the second finds the commands inside the brackets.
 function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
+  const opened = ps ? openPsGroups(command) : null;
+  const written = new Map(ctx.written);
+  const results = analyzeLine(command, cwd, ctx, ps, depth);
+  if (opened !== null) results.push(...analyzeLine(opened, cwd, { ...ctx, written }, ps, depth));
+  return results;
+}
+
+function analyzeLine(command, cwd, ctx, ps, depth) {
   const results = [];
   let dir = cwd;
   let prevDir = null; // for `cd -`
   const pushed = []; // pushd / Push-Location stack
   const subshells = []; // the directory to return to when a Bash subshell ( … ) ends
   let pendingCloses = 0;
-  // Files this command writes before it may run them: resolved path -> { text, known }.
-  const written = new Map();
-  const readWritten = (f) => written.get(resolveDir(dir, f, ctx.home));
+  const readWritten = (f) => ctx.written.get(resolveDir(dir, f, ctx.home));
+  // Analyse a file this command wrote and now runs; anything else is not the guard's to read.
+  const runWritten = (file, scriptPs) => {
+    const w = readWritten(file);
+    if (!w) return;
+    results.push(...analyzeCommand(w.text, dir, ctx, scriptPs, depth + 1));
+    if (!w.known) results.push({ decision: 'ask', reason: `${file} was written earlier in this command, and the guard cannot see all of it` });
+  };
   const segs = parseSegments(ps ? command : foldCatStrings(command), !ps);
   for (let k = 0; k < segs.length; k++) {
     const seg = segs[k].text;
@@ -1119,7 +1234,7 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
       pendingCloses = b.closes;
     }
     if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
-    recordWrites(segs, k, ps, written, dir, ctx.home, readWritten);
+    recordWrites(segs, k, ps, ctx.written, dir, ctx.home, readWritten);
     const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
     if (!words.length) continue;
     const name = baseName(words[0]);
@@ -1157,13 +1272,12 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
     }
     const script = depth < 3 ? scriptOf(name, words, seg, ps) : null;
     if (script) {
-      const w = readWritten(script);
       if (MESSAGE_FILE.test(script)) results.push({ decision: 'ask', reason: `${script} is a commit message run as a script` });
-      else if (w) {
-        const scriptPs = /^(pwsh|powershell)$/.test(name) || /\.ps1$/i.test(script);
-        results.push(...analyzeCommand(w.text, dir, ctx, scriptPs, depth + 1));
-        if (!w.known) results.push({ decision: 'ask', reason: `${script} was written earlier in this command, and the guard cannot see all of it` });
-      }
+      else runWritten(script, /^(pwsh|powershell)$/.test(name) || /\.ps1$/i.test(script));
+    }
+    // `iex (Get-Content p.ps1 -Raw)`
+    if (ps && EXPRESSION_RUNNERS.has(name) && depth < 3) {
+      for (const w of words.slice(1)) runWritten(w.replace(/[()]/g, ''), true);
     }
     if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
     else {
