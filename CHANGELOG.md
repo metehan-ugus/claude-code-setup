@@ -49,6 +49,9 @@ change run without a question, or a repo become public without a deny.
 
 ### Changed
 
+- Workspace-root CLAUDE.md example: a section on weighing ideas. The assistant
+  gives a verdict and better options before it writes code, and the owner
+  decides.
 - Example CLAUDE.md layers match the live setup again: routine decisions go to
   an independent reviewer sub-agent, with a list of what still goes to the
   owner, and backups go to one folder outside the projects instead of next to

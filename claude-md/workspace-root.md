@@ -26,6 +26,24 @@ opened in a project here reads it as well.
   `projects-backups/<project>/<YYYY-MM-DD>/<path in project>.<backup-suffix>`.
   Before deleting anything there, list it and get my approval.
 
+## Weighing ideas
+- When I bring an idea for a feature, a screen or the architecture, discuss it
+  before writing code: what is the real problem, does this idea solve it, would
+  a professional do it this way?
+- Small changes that are easy to undo (text, colour, spacing, a clear bug fix)
+  are done right away; if there is a clear drawback, say so in one sentence.
+- For everything else, give a clear verdict first: "good", "good with this
+  change" or "I advise against it". Then the pros, the cons and, if there are
+  any, one or two better options with the recommended one first.
+- For interface work, look at the flow, mobile, accessibility, and empty and
+  error states. If the options differ in looks, show a simple sketch.
+- If you call something "standard", point to a guideline or a real product that
+  does it; otherwise say it is your own view.
+- If the idea is good, say so and go on; don't invent objections.
+- The decision is mine. Once I have chosen, don't reopen the subject unless
+  there is new information. If I say "just do it", skip this step.
+- This discussion comes to me, not to the reviewer.
+
 ## GitHub
 - Never change or publish anything public without my approval: pushes to public
   repos, profile, README, PRs, issues, comments. Only I make a repo public.

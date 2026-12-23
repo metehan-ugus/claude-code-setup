@@ -18,7 +18,8 @@ Acceptance: `hooks/github-guard.js` runs on Node 18+ with no dependencies;
 - [x] README section: what the guard blocks and why
 - [x] Heredoc bodies written by `cat`/`tee` are data; bodies fed to a shell are
   analysed; bodies fed to other programs stay cautious (tests first)
-- [ ] Update the installed copies of the hook from this repo (owner decides when)
+- [x] Update the installed copies of the hook from this repo (0.1.3 on both
+  machines; later versions follow each release)
 
 ## 3. Layered CLAUDE.md
 Acceptance: a root example and at least one project example that show how the
