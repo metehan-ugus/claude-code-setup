@@ -134,11 +134,50 @@ function parseSegments(cmd, heredocs = true) {
     }
     if (c === '&' && (cmd[i - 1] === '>' || cmd[i + 1] === '>')) { cur += c; continue; }
     if (c === '|') { end(cmd[i + 1] === '|' || cmd[i - 1] === '|' ? '||' : '|'); continue; }
+    if (heredocs && c === ';' && (cmd[i + 1] === ';' || cmd[i + 1] === '&')) {
+      while (cmd[i + 1] === ';' || cmd[i + 1] === '&') i++; // ;; ;& ;;& end a case branch
+      end(';;');
+      continue;
+    }
+    if (c === '&' && cmd[i + 1] === '&') { i++; end('&&'); continue; }
     if (c === ';' || c === '\n' || c === '&') { end(c); continue; }
     cur += c;
   }
   end('');
   return segs.filter((s) => s.text);
+}
+
+// Drop `case WORD in` and the pattern of each branch (`a|b)`), which are not commands, from
+// the segments, so a branch starts with its command and the ) of a pattern closes no subshell.
+const CASE_HEAD = /^((?:(?:then|do|else|elif|if|while|until|!|\{)\s+|\(\s*)*)case\s+(?:\$\([^()]*\)|\$(?!\()|[^\s'"\\$]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*")+\s+in(?=\s|$)/;
+const CASE_PATTERN = /^\s*\(?(?:[^()'"\\]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*")*\)/;
+function dropCasePatterns(segs) {
+  let depth = 0;
+  let pattern = false; // the next word is a pattern
+  segs.forEach((seg, k) => {
+    if (depth && k && segs[k - 1].sep === ';;') pattern = true;
+    let lead = '';
+    let rest = seg.text;
+    for (let changed = true; changed;) {
+      changed = false;
+      const head = CASE_HEAD.exec(rest);
+      if (head) {
+        depth++;
+        lead += head[1];
+        rest = rest.slice(head[0].length);
+        pattern = changed = true;
+      }
+      if (/^\s*esac\b/.test(rest)) { depth = Math.max(0, depth - 1); pattern = false; break; }
+      const m = pattern && CASE_PATTERN.exec(rest);
+      if (m) {
+        rest = rest.slice(m[0].length).trimStart();
+        pattern = false;
+        changed = true;
+      }
+    }
+    seg.text = (lead + rest).trim();
+  });
+  return segs;
 }
 
 function splitSegments(cmd) {
@@ -485,6 +524,140 @@ function psArgs(words, names) {
   return { named, positional };
 }
 
+// ---------- variables ----------
+
+// A word that is one variable and nothing else: `$NAME` or `${NAME}`.
+const VAR_WORD = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$/;
+
+// PowerShell names ignore case; the $ keeps them apart from Bash names in one map.
+function varKey(name, ps) {
+  return ps ? '$' + name.toLowerCase() : name;
+}
+
+// A variable keeps every value the command gives it, because the guard does not follow
+// branches. null stands for a value it cannot see, such as the output of $(…).
+function setVar(vars, key, value) {
+  const values = vars.get(key) || [];
+  if (!values.some((v) => String(v) === String(value))) values.push(value);
+  vars.set(key, values);
+}
+
+function isUnknownVar(vars, word) {
+  const m = VAR_WORD.exec(word || '');
+  if (!m) return false;
+  const name = m[1] || m[2];
+  const values = [...(vars.get(varKey(name, false)) || []), ...(vars.get(varKey(name, true)) || [])];
+  return !values.length || values.includes(null);
+}
+
+// Replace the variables in a segment with `lookup(name)` (undefined leaves one as it is), the
+// way the shell would: nothing inside single quotes; an unquoted Bash value splits into words;
+// a PowerShell value stays one argument, an array one argument per item. Inserted text is
+// escaped, so it is data and never opens a quote or a substitution.
+function substituteVars(seg, ps, lookup) {
+  const bare = (v) => (ps
+    ? [].concat(v).map((x) => `'${x.replace(/'/g, "''")}'`).join(' ')
+    : v.replace(/\s+/g, ' ').replace(/[^\w ./:=@%+,-]/g, '\\$&'));
+  const inDouble = (v) => (ps
+    ? [].concat(v).join(' ').replace(/["`]/g, '').replace(/\$/g, '`$')
+    : v.replace(/["\\$`]/g, '\\$&'));
+  let out = '';
+  let double = false;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i];
+    const here = ps && !double ? psHereStringEnd(seg, i) : -1;
+    if (here !== -1) {
+      const text = seg.slice(i, here);
+      out += seg[i + 1] === "'" ? text : text.replace(/\$(?:(\w+)|\{(\w+)\})/g, (all, a, b) => {
+        const v = lookup(a || b);
+        return v === undefined ? all : inDouble(v);
+      });
+      i = here - 1;
+      continue;
+    }
+    if (c === (ps ? '`' : '\\')) { out += seg.slice(i, i + 2); i++; continue; }
+    if (c === '"') { double = !double; out += c; continue; }
+    if (c === "'" && !double) {
+      const e = !ps && startsAnsiC(seg, i) ? skipAnsiC(seg, i - 1) : skipSingle(seg, i);
+      out += seg.slice(i, e + 1);
+      i = e;
+      continue;
+    }
+    // PowerShell splatting: `git @args`.
+    const m = /^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/.exec(seg.slice(i))
+      || (ps && !double && /\s/.test(seg[i - 1] || '') && /^@([A-Za-z_]\w*)/.exec(seg.slice(i)));
+    const v = m ? lookup(m[1] || m[2]) : undefined;
+    if (v === undefined) { out += c; continue; }
+    out += double ? inDouble(v) : bare(v);
+    i += m[0].length - 1;
+  }
+  return out;
+}
+
+// The segment with its variables filled in, once for every value they may have (at most 8).
+// Empty when it uses no variable whose value is known.
+function expandVars(seg, ps, vars) {
+  if (!vars.size || !/[$@]/.test(seg)) return [];
+  const known = (name) => (vars.get(varKey(name, ps)) || []).filter((v) => v !== null);
+  let count = 0;
+  const texts = [];
+  try {
+    substituteVars(seg, ps, (name) => { count = Math.max(count, known(name).length); return undefined; });
+    for (let n = 0; n < Math.min(count, 8); n++) {
+      const text = substituteVars(seg, ps, (name) => { const v = known(name); return v[Math.min(n, v.length - 1)]; });
+      if (text !== seg && !texts.includes(text)) texts.push(text);
+    }
+  } catch (e) {
+    if (!(e instanceof Unsure)) throw e;
+  }
+  return texts;
+}
+
+// Note the variables a Bash segment sets: `A=x`, `export A=x`, `for A in x y`. In
+// `A=x command` the variable belongs to that command only.
+function recordBashVars(seg, vars) {
+  for (const text of [seg, ...expandVars(seg, false, vars)]) {
+    let words = tokenize(text, false);
+    while (words.length && KEYWORDS.has(words[0])) words = words.slice(1);
+    if (words[0] === 'for' && words[2] === 'in') {
+      for (const item of words.slice(3)) setVar(vars, words[1], item);
+      continue;
+    }
+    if (/^(export|local|declare|typeset|readonly)$/.test(words[0] || '')) words = words.slice(1).filter((w) => !/^[-+]/.test(w));
+    const set = words.map((w) => /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/.exec(w));
+    if (!set.length || !set[0]) continue;
+    const hidden = executableText(text, false).subst;
+    if (hidden) { setVar(vars, set[0][1], null); continue; }
+    if (!set.every(Boolean)) continue;
+    for (const [, name, plus, value] of set) {
+      const before = plus ? (vars.get(name) || []).filter((v) => v !== null) : [];
+      for (const b of before.length ? before : ['']) setVar(vars, name, b + value);
+    }
+  }
+}
+
+// Note the variable a PowerShell segment sets. Only string literals and arrays of them have a
+// known value. `opened` is the reading with the groups opened, where the right-hand side may
+// have lost its brackets, so only a literal counts there.
+function recordPsVars(seg, vars, opened) {
+  const m = /^(?:\[[^\]]*\]\s*)*\$(?:(?:script|global|local|private):)?(\w+)\s*(\+?)=\s*([\s\S]+)$/i.exec(seg);
+  if (!m) return;
+  const key = varKey(m[1], true);
+  for (const right of [m[3], ...expandVars(m[3], true, vars)]) {
+    const inner = /^@?\(([\s\S]*)\)$/.exec(right);
+    const text = (inner ? inner[1] : right).trim();
+    const items = [];
+    const rest = text.replace(/\s*(@'[ \t]*\r?\n[\s\S]*?\n'@|@"[ \t]*\r?\n[\s\S]*?\n"@|'(?:[^']|'')*'|"(?:`[\s\S]|[^"`])*")\s*(,|$)/g, (all, item) => { items.push(item); return ''; });
+    const literal = items.length && !rest && !items.some((x) => /^@?"/.test(x) && /(^|[^`])\$/.test(x));
+    if (!literal) { if (!opened) setVar(vars, key, null); continue; }
+    const values = items.map((x) => tokenize(`x ${x}`, true)[1] || '');
+    const value = values.length === 1 ? values[0] : values;
+    const before = m[2] ? (vars.get(key) || []).filter((v) => typeof v === 'string') : [];
+    if (before.length && typeof value === 'string') for (const b of before) setVar(vars, key, b + value);
+    else setVar(vars, key, value);
+  }
+}
+
 function baseName(w) {
   return path.basename(String(w).replace(/\\/g, '/')).toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, '');
 }
@@ -506,6 +679,8 @@ function makeCtx(deps) {
     home: deps.home,
     // Files this command writes before it may run them: resolved path -> { text, known }.
     written: new Map(),
+    // Variables this command sets: name -> every value it may have.
+    vars: new Map(),
     git(dir, args) {
       const r = run('git', ['-C', dir, ...args]);
       return r && r.code === 0 ? String(r.stdout).trim() : null;
@@ -967,6 +1142,7 @@ function shellInner(name, words, dir, ctx, depth) {
         }
       }
       const text = words.slice(s).join(' ');
+      if (ps && isUnknownVar(ctx.vars, text)) return [{ decision: 'ask', reason: `${name} runs a command held in ${text}, which the guard cannot see` }];
       // cmd.exe has no # comments, so keep the parser from reading one.
       return analyzeCommand(name === 'cmd' ? text.replace(/#/g, '\\#') : text, dir, ctx, ps, depth + 1);
     }
@@ -1201,7 +1377,7 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   const opened = ps ? openPsGroups(command) : null;
   const written = new Map(ctx.written);
   const results = analyzeLine(command, cwd, ctx, ps, depth);
-  if (opened !== null) results.push(...analyzeLine(opened, cwd, { ...ctx, written }, ps, depth));
+  if (opened !== null) results.push(...analyzeLine(opened, cwd, { ...ctx, written, opened: true }, ps, depth));
   return results;
 }
 
@@ -1220,46 +1396,44 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
     results.push(...analyzeCommand(w.text, dir, ctx, scriptPs, depth + 1));
     if (!w.known) results.push({ decision: 'ask', reason: `${file} was written earlier in this command, and the guard cannot see all of it` });
   };
-  const segs = parseSegments(ps ? command : foldCatStrings(command), !ps);
-  for (let k = 0; k < segs.length; k++) {
-    const seg = segs[k].text;
-    // A cd inside ( … ) only changes the subshell's directory.
-    for (; pendingCloses > 0; pendingCloses--) if (subshells.length) dir = subshells.pop();
-    if (!ps) {
-      // Leading ( open subshells even when the same segment closes them: `(cd x); git push`.
-      const lead = /^(?:\(\s*)*/.exec(seg)[0];
-      const b = parenBalance(seg.slice(lead.length));
-      const opens = lead.replace(/\s/g, '').length + b.opens;
-      for (let n = 0; n < opens; n++) subshells.push(dir);
-      pendingCloses = b.closes;
+  const segs = ps ? parseSegments(command, false) : dropCasePatterns(parseSegments(foldCatStrings(command)));
+
+  // A command held in a variable whose value the guard cannot see. Unquoted, `$CMD` can be any
+  // command. With arguments, or quoted, it names one program: it matters if that could be git
+  // or gh. In PowerShell a variable on its own is only shown.
+  const hiddenCommand = (seg, words, name) => {
+    const runsText = name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name));
+    if (runsText && words.length === 2 && isUnknownVar(ctx.vars, words[1])) {
+      return [{ decision: 'ask', reason: `${name} runs a command held in ${words[1]}, which the guard cannot see` }];
     }
-    if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
-    recordWrites(segs, k, ps, ctx.written, dir, ctx.home, readWritten);
+    if (!isUnknownVar(ctx.vars, words[0])) return [];
+    const args = words.slice(1);
+    if (!args.length) {
+      if (ps || seg.includes(`"${words[0]}"`)) return [];
+      return [{ decision: 'ask', reason: `the command is held in ${words[0]}, which the guard cannot see` }];
+    }
+    if (ps && args[0].startsWith('-')) return []; // `$x -eq 'push'` is a comparison
+    return [...handleGit(['git', ...args], dir, ctx, depth), ...scanText(`gh ${args.join(' ')}`)];
+  };
+
+  // Analyse one simple command, in the directory reached so far. `expanded` is true when its
+  // variables have been filled in.
+  const runSegment = (seg, k, expanded) => {
     const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
-    if (!words.length) continue;
+    if (!words.length) return;
     const name = baseName(words[0]);
-    if (CD.has(name) || POPD.has(name)) {
-      const target = words.slice(1).find((w) => !w.startsWith('-') || w === '-');
-      const before = dir;
-      // With nothing to go back to, the directory comes from the shell's state, which the
-      // guard cannot see: an unknown directory makes a later push ask.
-      if (POPD.has(name)) dir = pushed.length ? pushed.pop() : unknownDir(dir);
-      else if (target === '-') dir = prevDir !== null ? prevDir : unknownDir(dir);
-      else if (/^(pushd|push-location)$/.test(name)) {
-        if (target) { pushed.push(dir); dir = resolveDir(dir, target, ctx.home); }
-        else if (pushed.length) { const top = pushed.pop(); pushed.push(dir); dir = top; }
-      } else dir = resolveDir(dir, target, ctx.home);
-      if (dir !== before) prevDir = before;
-      continue;
-    }
     if (name === 'git') results.push(...handleGit(words, dir, ctx, depth));
     else if (name === 'gh') results.push(...handleGh(words, dir, ctx));
     else if (HTTP.has(name)) results.push(...handleHttp(words));
     else if (SHELLS.has(name) && depth < 3) {
       const inner = shellInner(name, words, dir, ctx, depth);
       // `… | pwsh -Command -` reads its command from the pipe, so go on to the pipe below.
-      if (inner) { results.push(...inner); if (!pipeSource(segs, k)) continue; }
+      if (inner) { results.push(...inner); if (!pipeSource(segs, k)) return; }
+    } else if (name === 'trap' && depth < 3) {
+      const command = words.slice(1).find((w) => w !== '--');
+      if (command && !command.startsWith('-')) results.push(...analyzeCommand(command, dir, ctx, false, depth + 1));
     }
+    if (!expanded) results.push(...hiddenCommand(seg, words, name));
     // A shell (or iex) reading a pipe runs what the commands before it print.
     const pipeRunner = (SHELLS.has(name) && name !== 'cmd') || (ps && EXPRESSION_RUNNERS.has(name) && words.length === 1);
     const sources = pipeRunner && depth < 3 ? pipeSource(segs, k) : null;
@@ -1284,6 +1458,42 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       const ex = executableText(seg, ps);
       if (ex.subst) results.push(...scanText(ex.text));
     }
+  };
+
+  for (let k = 0; k < segs.length; k++) {
+    const seg = segs[k].text;
+    // A cd inside ( … ) only changes the subshell's directory.
+    for (; pendingCloses > 0; pendingCloses--) if (subshells.length) dir = subshells.pop();
+    if (!ps) {
+      // Leading ( open subshells even when the same segment closes them: `(cd x); git push`.
+      const lead = /^(?:\(\s*)*/.exec(seg)[0];
+      const b = parenBalance(seg.slice(lead.length));
+      const opens = lead.replace(/\s/g, '').length + b.opens;
+      for (let n = 0; n < opens; n++) subshells.push(dir);
+      pendingCloses = b.closes;
+    }
+    if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
+    recordWrites(segs, k, ps, ctx.written, dir, ctx.home, readWritten);
+    if (ps) recordPsVars(seg, ctx.vars, ctx.opened);
+    else recordBashVars(seg, ctx.vars);
+    const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
+    const name = baseName(words[0] || '');
+    if (CD.has(name) || POPD.has(name)) {
+      const target = words.slice(1).find((w) => !w.startsWith('-') || w === '-');
+      const before = dir;
+      // With nothing to go back to, the directory comes from the shell's state, which the
+      // guard cannot see: an unknown directory makes a later push ask.
+      if (POPD.has(name)) dir = pushed.length ? pushed.pop() : unknownDir(dir);
+      else if (target === '-') dir = prevDir !== null ? prevDir : unknownDir(dir);
+      else if (/^(pushd|push-location)$/.test(name)) {
+        if (target) { pushed.push(dir); dir = resolveDir(dir, target, ctx.home); }
+        else if (pushed.length) { const top = pushed.pop(); pushed.push(dir); dir = top; }
+      } else dir = resolveDir(dir, target, ctx.home);
+      if (dir !== before) prevDir = before;
+      continue;
+    }
+    runSegment(seg, k, false);
+    for (const text of expandVars(seg, ps, ctx.vars)) runSegment(text, k, true);
   }
   return results;
 }

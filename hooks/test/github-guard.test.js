@@ -706,3 +706,86 @@ test('PowerShell: a block that changes nothing public passes', () => {
   assert.equal(pwsh('Write-Host "${env:USERNAME} (git push)"', '/work/pub'), null);
   assert.equal(pwsh('git status # later (git push)', '/work/pub'), null);
 });
+test('a command in a case branch runs', () => {
+  for (const command of [
+    'case x in x) git push;; esac',
+    'case x in (x) git push;; esac',
+    'case x in x)git push;; esac',
+    'case "$1" in\n  a|b)\n    git push\n    ;;\n  *) echo no;;\nesac',
+    'case "$1" in a) echo a;; "b c") git push;; esac',
+    'if true; then case x in x) git push;; esac; fi',
+    'case x in a) echo a;& b) git push;; esac',
+  ]) assert.equal(bash(command, '/work/pub'), 'ask', command);
+  assert.equal(bash('case x in x) git status;; esac', '/work/pub'), null);
+});
+test('the ) of a case pattern does not end a subshell', () => {
+  assert.equal(bash('(cd /work/pub; case a in a) echo hi;; esac; git push)', '/work/priv'), 'ask');
+  assert.equal(bash('(cd /work/priv; case a in a) echo hi;; esac); git push', '/work/pub'), 'ask');
+  assert.equal(bash('case a in a) (cd /work/priv);; esac; git push', '/work/pub'), 'ask');
+});
+test('the command given to trap runs', () => {
+  assert.equal(bash("trap 'git push' EXIT", '/work/pub'), 'ask');
+  assert.equal(bash("trap -- 'git push' EXIT", '/work/pub'), 'ask');
+  assert.equal(bash("trap 'gh repo edit --visibility public' EXIT", '/work/priv'), 'deny');
+  assert.equal(bash("trap 'rm -f tmp' EXIT; trap - INT", '/work/pub'), null);
+});
+test('a command held in a variable is analysed', () => {
+  for (const command of [
+    "CMD='git push'; $CMD",
+    "export CMD='git push'; ${CMD}",
+    'cmd="git push"; bash -c "$cmd"',
+    'cmd="git push"; eval "$cmd"',
+    'cmd="git push"; echo "$cmd" | sh',
+    'G=git; $G push',
+    'G=git; "$G" push',
+    'G=git; ${G} push',
+    'V=push; git $V',
+    'A=git; B="$A push"; $B',
+    'for c in "git status" "git push"; do $c; done',
+    "if [ -n \"$X\" ]; then C='git push'; else C='git status'; fi; $C",
+    "C='git push'; (C='git status'); $C",
+  ]) assert.equal(bash(command, '/work/pub'), 'ask', command);
+  assert.equal(bash("CMD='gh repo edit --visibility public'; $CMD", '/work/priv'), 'deny');
+  assert.equal(bash("V=public; gh repo edit --visibility $V", '/work/priv'), 'deny');
+});
+test('a command in a variable the guard cannot see asks', () => {
+  assert.equal(bash('bash -c "$cmd"', '/work/priv'), 'ask');
+  assert.equal(bash('eval "$cmd"', '/work/priv'), 'ask');
+  assert.equal(bash('CMD=$(cat cmd.txt); $CMD', '/work/priv'), 'ask');
+  assert.equal(bash('CMD=ls; CMD="$(cat cmd.txt)"; $CMD', '/work/priv'), 'ask');
+  assert.equal(bash('$G push', '/work/pub'), 'ask');
+  assert.equal(bash('$G repo edit --visibility public', '/work/priv'), 'deny');
+});
+test('a variable that is only text or another program stays quiet', () => {
+  assert.equal(bash('MSG="git push"; echo "$MSG"', '/work/pub'), null);
+  assert.equal(bash('MSG="see \\$(git push)"; git commit -m "$MSG"', '/work/pub'), null);
+  assert.equal(bash("C='git push'; echo '$C'", '/work/pub'), null);
+  assert.equal(bash('PY=python3; $PY build.py', '/work/pub'), null);
+  assert.equal(bash('"$CHROME" --headless about:blank', '/work/pub'), null);
+  assert.equal(bash('NODE=$(which node); "$NODE" test.js', '/work/pub'), null);
+  assert.equal(bash('$NPM run build', '/work/pub'), null);
+  assert.equal(bash('BIN=$(mktemp); "$BIN"', '/work/pub'), null);
+});
+test('a known variable does not make a check weaker', () => {
+  // The remote depends on a branch the guard does not follow, so it still asks.
+  assert.equal(bash('if a; then R=origin; else R=other; fi; git push $R', '/work/priv'), 'ask');
+});
+test('PowerShell: a command held in a variable is analysed', () => {
+  assert.equal(pwsh("$c = 'git push'; iex $c", '/work/pub'), 'ask');
+  assert.equal(pwsh('$c = "git push"; Invoke-Expression "$c"', '/work/pub'), 'ask');
+  assert.equal(pwsh("$C = 'git push'; pwsh -Command $c", '/work/pub'), 'ask');
+  assert.equal(pwsh("$g = 'git'; & $g push", '/work/pub'), 'ask');
+  assert.equal(pwsh('& $g push', '/work/pub'), 'ask');
+  assert.equal(pwsh("$v = 'public'; gh repo edit --visibility $v", '/work/priv'), 'deny');
+  assert.equal(pwsh("$a = 'push', 'origin'; git @a", '/work/pub'), 'ask');
+  assert.equal(pwsh("$a = @('push', 'origin'); git $a", '/work/pub'), 'ask');
+  assert.equal(pwsh('iex $c', '/work/priv'), 'ask');
+  assert.equal(pwsh('pwsh -Command $c', '/work/priv'), 'ask');
+});
+test('PowerShell: showing or using a variable is not running it', () => {
+  assert.equal(pwsh("$c = 'git push'; $c", '/work/pub'), null);
+  assert.equal(pwsh("$m = 'see git push'; git commit -m $m", '/work/pub'), null);
+  assert.equal(pwsh('$r = git status; $r', '/work/pub'), null);
+  assert.equal(pwsh('$exe = Join-Path $dir tool.exe; & $exe --version', '/work/pub'), null);
+  assert.equal(pwsh('. $PROFILE', '/work/pub'), null);
+});
