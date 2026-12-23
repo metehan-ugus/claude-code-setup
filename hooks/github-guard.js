@@ -415,11 +415,20 @@ const WRAPPER_ARGS = {
   },
 };
 
-function stripPrefixes(words) {
+// Options of a wrapper that set the directory the command runs in.
+const WRAPPER_CHDIR = { env: ['-C', '--chdir'], sudo: ['-D', '--chdir'] };
+
+// Environment variables that choose the repository git and gh work on.
+const REPO_ENV = /^(GIT_DIR|GH_REPO)=([\s\S]*)$/;
+
+// The words of the command itself, without shell keywords, assignments and wrappers. `info`
+// collects what those change for the command: its directory and its environment.
+function stripPrefixes(words, info = { chdir: [], env: {} }) {
+  const assign = (w) => { const m = REPO_ENV.exec(w); if (m) info.env[m[1]] = m[2]; };
   let i = 0;
   while (i < words.length) {
     const w = words[i];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { assign(w); i++; continue; }
     if (KEYWORDS.has(w)) { i++; continue; }
     // A function definition: its body runs when the function is called.
     if (w === 'function') { i += 2; continue; }
@@ -431,8 +440,11 @@ function stripPrefixes(words) {
       while (i < words.length && (words[i].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
         // `env -S 'git push'` splits its value into the command and its arguments.
         if (name === 'env' && (words[i] === '-S' || words[i] === '--split-string')) {
-          return stripPrefixes([...String(words[i + 1] || '').split(/\s+/).filter(Boolean), ...words.slice(i + 2)]);
+          return stripPrefixes([...String(words[i + 1] || '').split(/\s+/).filter(Boolean), ...words.slice(i + 2)], info);
         }
+        assign(words[i]);
+        const chdir = WRAPPER_CHDIR[name] && flagValue([words[i], words[i + 1]].slice(0, spec.values.includes(words[i]) ? 2 : 1), WRAPPER_CHDIR[name]);
+        if (chdir) info.chdir.push(chdir);
         i += spec.values.includes(words[i]) ? 2 : 1;
       }
       i += spec.positional || 0;
@@ -681,6 +693,8 @@ function makeCtx(deps) {
     written: new Map(),
     // Variables this command sets: name -> every value it may have.
     vars: new Map(),
+    // GIT_DIR and GH_REPO, when this command sets them.
+    env: {},
     git(dir, args) {
       const r = run('git', ['-C', dir, ...args]);
       return r && r.code === 0 ? String(r.stdout).trim() : null;
@@ -701,7 +715,7 @@ function makeCtx(deps) {
 }
 
 function githubSlug(url) {
-  const m = /github\.com[:/]+([^/\s:]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
+  const m = /github\.com(?::\d+(?=\/))?[:/]+([^/\s:]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
@@ -711,6 +725,13 @@ function looksLikeUrl(s) {
 
 function looksLikePath(s) {
   return /^(\.{1,2}[\\/]|[\\/]|[a-zA-Z]:[\\/])/.test(s);
+}
+
+// Where git looks for the repository: GIT_DIR (or --git-dir) wins over the directory.
+function repoDir(ctx, dir, gitDir = ctx.env.GIT_DIR) {
+  if (!gitDir) return dir;
+  const at = resolveDir(dir, gitDir, ctx.home);
+  return path.basename(at) === '.git' ? path.dirname(at) : at;
 }
 
 function remoteUrl(ctx, dir, name) {
@@ -745,6 +766,7 @@ function checkSlug(ctx, slug, what) {
 function handleGit(words, cwd, ctx, depth = 0) {
   let i = 1;
   let dir = cwd;
+  let gitDir = ctx.env.GIT_DIR;
   const aliases = new Map();
   while (i < words.length && words[i].startsWith('-')) {
     const w = words[i];
@@ -755,7 +777,9 @@ function handleGit(words, cwd, ctx, depth = 0) {
       i += 2;
       continue;
     }
-    if (w === '--git-dir' || w === '--work-tree' || w === '--namespace') { i += 2; continue; }
+    if (w === '--git-dir') { gitDir = words[i + 1]; i += 2; continue; }
+    if (w.startsWith('--git-dir=')) gitDir = w.slice(10);
+    if (w === '--work-tree' || w === '--namespace') { i += 2; continue; }
     i++;
   }
   // `git -c alias.x='!git push' x`: an alias given on the command line. A value that starts
@@ -763,8 +787,9 @@ function handleGit(words, cwd, ctx, depth = 0) {
   const alias = words[i] === undefined ? undefined : aliases.get(words[i].toLowerCase());
   if (alias !== undefined && depth < 3) {
     const rest = words.slice(i + 1);
-    if (alias.startsWith('!')) return analyzeCommand([alias.slice(1), ...rest].join(' '), dir, ctx, false, depth + 1);
-    return handleGit(['git', ...alias.split(/\s+/).filter(Boolean), ...rest], dir, ctx, depth + 1);
+    const inner = { ...ctx, env: { ...ctx.env, GIT_DIR: gitDir } };
+    if (alias.startsWith('!')) return analyzeCommand([alias.slice(1), ...rest].join(' '), dir, inner, false, depth + 1);
+    return handleGit(['git', ...alias.split(/\s+/).filter(Boolean), ...rest], dir, inner, depth + 1);
   }
   if (words[i] !== 'push') return [];
   const args = words.slice(i + 1);
@@ -782,7 +807,10 @@ function handleGit(words, cwd, ctx, depth = 0) {
   const target = repoOpt || positionals[0];
   let url;
   if (target && (looksLikeUrl(target) || looksLikePath(target))) url = target;
-  else url = remoteUrl(ctx, dir, target || defaultPushRemote(ctx, dir));
+  else {
+    const repo = repoDir(ctx, dir, gitDir);
+    url = remoteUrl(ctx, repo, target || defaultPushRemote(ctx, repo));
+  }
   if (!url) return [{ decision: 'ask', reason: 'git push: could not determine the target repository' }];
   const slug = githubSlug(url);
   if (!slug) return []; // not GitHub (local path, GitLab, ...)
@@ -820,7 +848,10 @@ function flagValue(args, names) {
   return value;
 }
 
-function cwdSlugs(ctx, dir, withUpstream) {
+// The repositories a gh command without --repo may touch: GH_REPO, or the remotes here.
+function cwdSlugs(ctx, cwd, withUpstream) {
+  if (ctx.env.GH_REPO) return [repoSlug(ctx.env.GH_REPO)];
+  const dir = repoDir(ctx, cwd);
   const slugs = [];
   const origin = githubSlug(remoteUrl(ctx, dir, 'origin'));
   if (origin) slugs.push(origin);
@@ -1471,19 +1502,45 @@ function analyzeCommand(command, cwd, ctx, ps, depth = 0) {
   return results;
 }
 
-function analyzeLine(command, cwd, ctx, ps, depth) {
+// Note GIT_DIR and GH_REPO when a segment exports or unsets them for the commands after it.
+function recordRepoEnv(seg, ps, ctx) {
+  if (ps) {
+    const m = /^\$env:(GIT_DIR|GH_REPO)\s*=\s*([\s\S]+)$/i.exec(seg);
+    if (!m) return;
+    const value = tokenize(`x ${m[2]}`, true)[1];
+    if (value && value !== '$null') ctx.env[m[1].toUpperCase()] = value;
+    else delete ctx.env[m[1].toUpperCase()];
+    return;
+  }
+  const words = tokenize(seg, false);
+  while (words.length && KEYWORDS.has(words[0])) words.shift();
+  for (const w of words.slice(1)) {
+    const name = w.split('=')[0];
+    if (name !== 'GIT_DIR' && name !== 'GH_REPO') continue;
+    if (words[0] === 'unset') delete ctx.env[name];
+    if (words[0] !== 'export') continue;
+    // `export NAME` exports the value it already has.
+    ctx.env[name] = w.includes('=') ? w.slice(name.length + 1) : (ctx.vars.get(name) || []).at(-1) ?? '?';
+  }
+}
+
+function analyzeLine(command, cwd, outer, ps, depth) {
+  const ctx = { ...outer, env: { ...outer.env } }; // what this shell exports ends with it
   const results = [];
   let dir = cwd;
   let prevDir = null; // for `cd -`
   const pushed = []; // pushd / Push-Location stack
-  const subshells = []; // the directory to return to when a Bash subshell ( … ) ends
+  const subshells = []; // the directory and environment to return to when a Bash subshell ( … ) ends
   let pendingCloses = 0;
-  const readWritten = (f) => ctx.written.get(resolveDir(dir, f, ctx.home));
+  let list = null; // the same, for a list of commands that ends with & and runs in the background
+  const place = () => ({ dir, env: { ...ctx.env } });
+  const goTo = (p) => { dir = p.dir; ctx.env = { ...p.env }; };
+  const readWritten = (f, from = dir) => ctx.written.get(resolveDir(from, f, ctx.home));
   // Analyse a file this command wrote and now runs; anything else is not the guard's to read.
-  const runWritten = (file, scriptPs) => {
-    const w = readWritten(file);
+  const runWritten = (file, scriptPs, here, local) => {
+    const w = readWritten(file, here);
     if (!w) return;
-    results.push(...analyzeCommand(w.text, dir, ctx, scriptPs, depth + 1));
+    results.push(...analyzeCommand(w.text, here, local, scriptPs, depth + 1));
     if (!w.known) results.push({ decision: 'ask', reason: `${file} was written earlier in this command, and the guard cannot see all of it` });
   };
   const segs = ps ? parseSegments(command, false) : dropCasePatterns(parseSegments(foldCatStrings(command)));
@@ -1491,7 +1548,7 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
   // A command held in a variable whose value the guard cannot see. Unquoted, `$CMD` can be any
   // command. With arguments, or quoted, it names one program: it matters if that could be git
   // or gh. In PowerShell a variable on its own is only shown.
-  const hiddenCommand = (seg, words, name) => {
+  const hiddenCommand = (seg, words, name, here, local) => {
     const runsText = name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name));
     if (runsText && words.length === 2 && isUnknownVar(ctx.vars, words[1])) {
       return [{ decision: 'ask', reason: `${name} runs a command held in ${words[1]}, which the guard cannot see` }];
@@ -1503,47 +1560,51 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       return [{ decision: 'ask', reason: `the command is held in ${words[0]}, which the guard cannot see` }];
     }
     if (ps && args[0].startsWith('-')) return []; // `$x -eq 'push'` is a comparison
-    return [...handleGit(['git', ...args], dir, ctx, depth), ...scanText(`gh ${args.join(' ')}`)];
+    return [...handleGit(['git', ...args], here, local, depth), ...scanText(`gh ${args.join(' ')}`)];
   };
 
   // Analyse one simple command, in the directory reached so far. `expanded` is true when its
   // variables have been filled in.
   const runSegment = (seg, k, expanded) => {
-    const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
+    const info = { chdir: [], env: {} };
+    const plain = stripPrefixes(tokenize(seg, ps), info);
+    const words = ps ? psCommandWords(plain) : plain;
     if (!words.length) return;
+    const here = info.chdir.reduce((d, p) => resolveDir(d, p, ctx.home), dir);
+    const local = { ...ctx, env: { ...ctx.env, ...info.env } };
     const name = baseName(words[0]);
-    if (name === 'git') results.push(...handleGit(words, dir, ctx, depth));
-    else if (name === 'gh') results.push(...handleGh(words, dir, ctx));
+    if (name === 'git') results.push(...handleGit(words, here, local, depth));
+    else if (name === 'gh') results.push(...handleGh(words, here, local));
     else if (HTTP.has(name)) results.push(...handleHttp(words));
     else if (SHELLS.has(name) && depth < 3) {
-      const inner = shellInner(name, words, dir, ctx, depth);
+      const inner = shellInner(name, words, here, local, depth);
       // `… | pwsh -Command -` reads its command from the pipe, so go on to the pipe below.
       if (inner) { results.push(...inner); if (!pipeSource(segs, k)) return; }
     } else if (ps && START_PROCESS.has(name) && depth < 3) {
-      results.push(...handleStartProcess(words, dir, ctx, depth));
+      results.push(...handleStartProcess(words, here, local, depth));
     } else if (name === 'trap' && depth < 3) {
       const command = words.slice(1).find((w) => w !== '--');
-      if (command && !command.startsWith('-')) results.push(...analyzeCommand(command, dir, ctx, false, depth + 1));
+      if (command && !command.startsWith('-')) results.push(...analyzeCommand(command, here, local, false, depth + 1));
     }
-    if (!expanded) results.push(...hiddenCommand(seg, words, name));
+    if (!expanded) results.push(...hiddenCommand(seg, words, name, here, local));
     // A shell (or iex) reading a pipe runs what the commands before it print.
     const pipeRunner = (SHELLS.has(name) && name !== 'cmd') || (ps && EXPRESSION_RUNNERS.has(name) && words.length === 1);
     const sources = pipeRunner && depth < 3 ? pipeSource(segs, k) : null;
     if (sources) {
       const innerPs = ps ? !SHELLS.has(name) || /^(pwsh|powershell)$/.test(name) : /^(pwsh|powershell)$/.test(name);
       const printed = printedText(sources, ps, readWritten);
-      results.push(...analyzeCommand(printed.text, dir, ctx, innerPs, depth + 1));
+      results.push(...analyzeCommand(printed.text, here, local, innerPs, depth + 1));
       if (!printed.known && pipeFedByData(segs, k, sources)) results.push({ decision: 'ask', reason: 'text is transformed before a shell runs it' });
       if (printed.unseen) results.push({ decision: 'ask', reason: 'a shell runs a file this command wrote, and the guard cannot see its content' });
     }
     const script = depth < 3 ? scriptOf(name, words, seg, ps) : null;
     if (script) {
       if (MESSAGE_FILE.test(script)) results.push({ decision: 'ask', reason: `${script} is a commit message run as a script` });
-      else runWritten(script, /^(pwsh|powershell)$/.test(name) || /\.ps1$/i.test(script));
+      else runWritten(script, /^(pwsh|powershell)$/.test(name) || /\.ps1$/i.test(script), here, local);
     }
     // `iex (Get-Content p.ps1 -Raw)`
     if (ps && EXPRESSION_RUNNERS.has(name) && depth < 3) {
-      for (const w of words.slice(1)) runWritten(w.replace(/[()]/g, ''), true);
+      for (const w of words.slice(1)) runWritten(w.replace(/[()]/g, ''), true, here, local);
     }
     if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
     else {
@@ -1555,22 +1616,27 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
   for (let k = 0; k < segs.length; k++) {
     const seg = segs[k].text;
     // A cd inside ( … ) only changes the subshell's directory.
-    for (; pendingCloses > 0; pendingCloses--) if (subshells.length) dir = subshells.pop();
+    if (!ps && k && segs[k - 1].sep === '&') goTo(list);
+    for (; pendingCloses > 0; pendingCloses--) if (subshells.length) goTo(subshells.pop());
+    if (!k || !['&&', '||', '|'].includes(segs[k - 1].sep)) list = place();
     if (!ps) {
       // Leading ( open subshells even when the same segment closes them: `(cd x); git push`.
       const lead = /^(?:\(\s*)*/.exec(seg)[0];
       const b = parenBalance(seg.slice(lead.length));
       const opens = lead.replace(/\s/g, '').length + b.opens;
-      for (let n = 0; n < opens; n++) subshells.push(dir);
+      for (let n = 0; n < opens; n++) subshells.push(place());
       pendingCloses = b.closes;
     }
     if (segs[k].heredocs.length) results.push(...analyzeHeredocs(segs, k, dir, ctx, depth));
     recordWrites(segs, k, ps, ctx.written, dir, ctx.home, readWritten);
     if (ps) recordPsVars(seg, ctx.vars, ctx.opened);
     else recordBashVars(seg, ctx.vars);
+    recordRepoEnv(seg, ps, ctx);
     const words = ps ? psCommandWords(stripPrefixes(tokenize(seg, ps))) : stripPrefixes(tokenize(seg, ps));
     const name = baseName(words[0] || '');
     if (CD.has(name) || POPD.has(name)) {
+      // Each part of a Bash pipeline runs in its own subshell.
+      if (!ps && (segs[k].sep === '|' || (k && segs[k - 1].sep === '|'))) continue;
       const target = words.slice(1).find((w) => !w.startsWith('-') || w === '-');
       const before = dir;
       // With nothing to go back to, the directory comes from the shell's state, which the

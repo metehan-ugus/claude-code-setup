@@ -845,3 +845,56 @@ test('curl: clustered and glued short options are read', () => {
   assert.equal(bash(`curl -sH 'Accept: application/json' -odX.json ${url}`, '/work/priv'), null);
   assert.equal(bash('curl -sG -d q=guard https://api.github.com/search/repositories', '/work/priv'), null);
 });
+test('env -C and sudo -D run the command in another directory', () => {
+  for (const wrap of ['env -C /work/pub', 'env -C/work/pub', 'env --chdir=/work/pub', 'env --chdir /work/pub', 'sudo -D /work/pub', 'sudo --chdir=/work/pub']) {
+    assert.equal(bash(`${wrap} git push`, '/work/priv'), 'ask', wrap);
+  }
+  assert.equal(bash("env -C /work/pub bash -c 'git push'", '/work/priv'), 'ask');
+  assert.equal(bash("echo 'git push' > /tmp/f.sh; env -C /work/pub sh /tmp/f.sh", '/work/priv'), 'ask');
+  assert.equal(bash("echo 'git push' > /tmp/f.sh; GIT_DIR=/work/pub/.git sh /tmp/f.sh", '/work/priv'), 'ask');
+  assert.equal(bash('env -C /work/priv git push', '/work/pub'), null);
+  // Only that command moves.
+  assert.equal(bash('env -C /work/priv git status; git push', '/work/pub'), 'ask');
+});
+test('git --git-dir and GIT_DIR choose the repository', () => {
+  for (const command of [
+    'git --git-dir /work/pub/.git push',
+    'git --git-dir=/work/pub/.git push',
+    'GIT_DIR=/work/pub/.git git push',
+    'env GIT_DIR=/work/pub/.git git push',
+    'export GIT_DIR=/work/pub/.git; git push',
+    "GIT_DIR=/work/pub/.git bash -c 'git push'",
+    'git --git-dir="$D" push',
+  ]) assert.equal(bash(command, '/work/priv'), 'ask', command);
+  assert.equal(pwsh("$env:GIT_DIR = '/work/pub/.git'; git push", '/work/priv'), 'ask');
+  assert.equal(bash('git --git-dir=/work/priv/.git push', '/work/pub'), null);
+  assert.equal(bash('GIT_DIR=/work/priv/.git git push', '/work/pub'), null);
+});
+test('GIT_DIR ends where the shell ends it', () => {
+  assert.equal(bash('GIT_DIR=/work/priv/.git git status; git push', '/work/pub'), 'ask');
+  assert.equal(bash('(export GIT_DIR=/work/priv/.git); git push', '/work/pub'), 'ask');
+  assert.equal(bash("bash -c 'export GIT_DIR=/work/priv/.git'; git push", '/work/pub'), 'ask');
+  assert.equal(bash('export GIT_DIR=/work/priv/.git; unset GIT_DIR; git push', '/work/pub'), 'ask');
+  assert.equal(pwsh("$env:GIT_DIR = '/work/priv/.git'; $env:GIT_DIR = $null; git push", '/work/pub'), 'ask');
+});
+test('GH_REPO chooses the repository of gh commands', () => {
+  assert.equal(bash('GH_REPO=you/pub gh pr create --fill', '/work/priv'), 'ask');
+  assert.equal(bash('export GH_REPO=you/pub; gh issue create -t x -b y', '/work/priv'), 'ask');
+  assert.equal(pwsh("$env:GH_REPO = 'you/pub'; gh release create v1", '/work/priv'), 'ask');
+  assert.equal(bash('GH_REPO=you/priv gh pr create --fill', '/work/pub'), null);
+  assert.equal(bash('GH_REPO=you/pub gh pr create -R you/priv --fill', '/work/pub'), null);
+});
+test('a cd in the background or in a pipe does not change the directory after it', () => {
+  assert.equal(bash('cd /work/priv & git push', '/work/pub'), 'ask');
+  assert.equal(bash('cd /work/priv && git status & git push', '/work/pub'), 'ask');
+  assert.equal(bash('cd /work/priv 2>&1 | cat; git push', '/work/pub'), 'ask');
+  assert.equal(bash('cd /work/pub && sleep 1 & git push', '/work/priv'), null);
+  assert.equal(bash('cd /work/priv && git push', '/work/pub'), null);
+  assert.equal(bash('cd /work/pub && npm start & cd /work/pub; git push', '/work/priv'), 'ask');
+});
+test('a push URL with a port is still GitHub', () => {
+  assert.equal(bash('git push ssh://git@ssh.github.com:443/you/pub.git main', '/work/priv'), 'ask');
+  assert.equal(bash('git push ssh://git@github.com:22/you/pub.git main', '/work/priv'), 'ask');
+  assert.equal(bash('git push https://github.com:443/you/pub main', '/work/priv'), 'ask');
+  assert.equal(bash('git push ssh://git@ssh.github.com:443/you/priv.git main', '/work/pub'), null);
+});
