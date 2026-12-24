@@ -1160,3 +1160,20 @@ test('a here-string inside a PowerShell $( … ) is skipped as text', () => {
 test('PowerShell groups are opened even when the end of the command cannot be read', () => {
   assert.equal(pwsh('[void](git push); Write-Host "$(', '/work/pub'), 'ask');
 });
+
+test('a commit message inside a quoted $( … ) does not hide the command after it', () => {
+  const msg = (body) => `"$(cat <<'EOF'\n${body}\nEOF\n)"`;
+  assert.equal(bash(`OUT="$(git commit -m ${msg('it\'s "x" (y)')} && git push 2>&1)"`, '/work/pub'), 'ask');
+  assert.equal(bash(`echo "$(git add . ; git commit -m ${msg('fix')}; gh release create v1)"`, '/work/pub'), 'ask');
+  assert.equal(bash(`OUT="$(git commit -m ${msg('then git push')})"`, '/work/pub'), null);
+  assert.equal(bash(`OUT="$(bash -c ${msg('git push')})"`, '/work/pub'), 'ask');
+});
+
+test('a subshell inside another group is opened', () => {
+  for (const c of ['{ (git push); }', '( (git push) )', 'ls | { (git push); }', '{ ( (git push origin main) ) ; }']) {
+    assert.equal(bash(c, '/work/pub'), 'ask', c);
+    assert.equal(bash(c, '/work/priv'), null, c);
+  }
+  assert.equal(bash('{ (cd /work/pub && git push); }', '/work/priv'), 'ask');
+  assert.equal(bash('{ (cd /work/pub && ls); }; git push', '/work/priv'), null);
+});

@@ -124,6 +124,15 @@ function parseSegments(cmd, heredocs = true) {
     const c = cmd[i];
     // The string really ends here, whatever the quotes nested in it looked like.
     if (i === closing) { quote = null; cur += c; continue; }
+    // `OUT="$(git commit -m "$(cat <<'EOF' … EOF)" && git push)"`: leave the message out.
+    if (heredocs && i < closing && c === '"') {
+      const message = catString(cmd, i);
+      if (message && message.end < closing && takesMessage(cur.split(/\$\(|[`;&|\n]/).at(-1))) {
+        cur += "''";
+        i = message.end;
+        continue;
+      }
+    }
     if (quote) {
       cur += c;
       if (quote === 'ansi') {
@@ -459,7 +468,9 @@ function tokenize(seg, ps) {
     cur += c;
   }
   if (has || cur) words.push(cur);
-  return dropRedirections(words)
+  const kept = dropRedirections(words);
+  while (kept.length > 1 && /^[)}]+$/.test(kept[kept.length - 1])) kept.pop(); // `( (git push) )`
+  return kept
     .map((w, i, all) => (i === 0 ? w.replace(/^[({]+/, '') : i === all.length - 1 ? w.replace(/[)}]+$/, '') : w))
     .filter((w) => w !== '');
 }
@@ -510,8 +521,8 @@ function stripPrefixes(words, info = { chdir: [], env: {} }) {
     const w = words[i];
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { assign(w); i++; continue; }
     if (KEYWORDS.has(w)) { i++; continue; }
-    // `then (git push)`
-    if (i > 0 && /^\(+[^()]/.test(w)) { words = words.slice(); words[i] = w.replace(/^\(+/, ''); continue; }
+    // `then (git push)`, `{ (git push); }`
+    if (/^\(+[^()]/.test(w)) { words = words.slice(); words[i] = w.replace(/^\(+/, ''); continue; }
     // A function definition: its body runs when the function is called.
     if (w === 'function') { i += 2; continue; }
     if (/^[A-Za-z_][\w.:-]*$/.test(w) && /^\(\)\{?$/.test(words[i + 1] || '')) { i += 2; continue; }
