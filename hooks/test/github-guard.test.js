@@ -1150,3 +1150,13 @@ test('a cd to a computed directory leaves the directory unknown', () => {
   assert.equal(bash('cd $(git rev-parse --show-toplevel || pwd); git push', '/work/priv'), 'ask');
   assert.equal(bash('cd $(git rev-parse --show-toplevel || pwd); git status', '/work/priv'), null);
 });
+
+test('a here-string inside a PowerShell $( … ) is skipped as text', () => {
+  const nested = `Write-Host "$($t = @'\nit's one\n'@\nls)"`;
+  assert.equal(pwsh(`[void](git push); ${nested}`, '/work/pub'), 'ask');
+  assert.equal(pwsh(`[void](git status); ${nested}`, '/work/pub'), null);
+});
+
+test('PowerShell groups are opened even when the end of the command cannot be read', () => {
+  assert.equal(pwsh('[void](git push); Write-Host "$(', '/work/pub'), 'ask');
+});

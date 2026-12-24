@@ -310,6 +310,7 @@ function closingParen(s, i, ps) {
   for (let j = i + 1; j < s.length; j++) {
     const c = s[j];
     if (c === esc) { j++; continue; }
+    if (ps && psHereStringEnd(s, j) !== -1) { j = psHereStringEnd(s, j) - 1; continue; }
     if (!ps && c === '<' && s[j + 1] === '<' && s[j + 2] !== '<' && s[j - 1] !== '<') {
       const m = HEREDOC.exec(s.slice(j, j + 200));
       if (m) {
@@ -575,8 +576,9 @@ function psCommandWords(words) {
 function openPsGroups(cmd) {
   let out = '';
   let opened = false;
+  let i = 0;
   try {
-    for (let i = 0; i < cmd.length; i++) {
+    for (; i < cmd.length; i++) {
       const c = cmd[i];
       let end = i;
       if (c === '`') end = i + 1;
@@ -592,7 +594,7 @@ function openPsGroups(cmd) {
     }
   } catch (e) {
     if (!(e instanceof Unsure)) throw e;
-    return null; // the ordinary reading already scans what it cannot parse
+    out += cmd.slice(i); // the ordinary reading already scans what it cannot parse
   }
   return opened ? out : null;
 }
