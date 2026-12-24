@@ -1177,3 +1177,83 @@ test('a subshell inside another group is opened', () => {
   assert.equal(bash('{ (cd /work/pub && git push); }', '/work/priv'), 'ask');
   assert.equal(bash('{ (cd /work/pub && ls); }; git push', '/work/priv'), null);
 });
+
+test('a command continued on the next line is one command', () => {
+  assert.equal(bash('git init && \\\ngh repo create x --public --source .'), 'deny');
+  assert.equal(bash('gh repo create x \\\n  --public --source .'), 'deny');
+  assert.equal(bash('git add -A && \\\n  git commit -m "x" && \\\n  git push origin main', '/work/pub'), 'ask');
+  assert.equal(bash('cd /work/pub && \\\r\n  git push', '/work/priv'), 'ask');
+  assert.equal(bash('OUT="$(git \\\n  push)"', '/work/pub'), 'ask');
+  assert.equal(bash("bash -c 'git \\\n push'", '/work/pub'), 'ask');
+  assert.equal(bash('git push \\\n  origin main', '/work/priv'), null);
+  assert.equal(bash('ls \\\n  # git push\nls', '/work/pub'), null);
+  assert.equal(pwsh('git `\n  push `\r\n  origin main', '/work/pub'), 'ask');
+  assert.equal(pwsh('gh repo create x `\n  --public', '/work/priv'), 'deny');
+  assert.equal(pwsh('if ($x) { git `\n  push }', '/work/pub'), 'ask');
+  assert.equal(pwsh('git push `\n  origin main', '/work/priv'), null);
+});
+
+test('a case branch after ;; on its own line is found', () => {
+  assert.equal(bash('case "$1" in\n  a)\n    echo 1\n    ;;\n  *) git push ;;\nesac', '/work/pub'), 'ask');
+  assert.equal(bash('case "$1" in\n  a) echo 1; ;;\n  p) gh repo create x --public ;;\nesac'), 'deny');
+  assert.equal(bash('case "$1" in\n  a) echo 1 # not\n  ;;\n  *) git push ;;\nesac', '/work/pub'), 'ask');
+  assert.equal(bash('case "$1" in a|b) cd /work/pub; git push ;; esac', '/work/priv'), 'ask');
+});
+
+test('a quoted file name in a redirection is read', () => {
+  const write = (name) => `cat > ${name} <<'EOF'\ngh repo create x --public\nEOF\n`;
+  assert.equal(bash(`${write('"run.sh"')}bash run.sh`), 'deny');
+  assert.equal(bash(`${write("'run.sh'")}bash "run.sh"`), 'deny');
+  assert.equal(bash(`${write('"$S/run.sh"')}bash "$S/run.sh"`), 'deny');
+  assert.equal(bash(`${write('"run.sh"')}ls`), null);
+  assert.equal(bash('git push>push.log 2>&1', '/work/pub'), 'ask');
+  assert.equal(bash('git push 2>&1', '/work/priv'), null);
+});
+
+test('slow lookups stop before the hook times out', () => {
+  const dirs = Array.from({ length: 40 }, (_, i) => `r${i}`).join(' ');
+  let clock = 0;
+  let calls = 0;
+  const run = (cmd) => { calls++; clock += cmd === 'gh' ? 1000 : 100; return { code: 1, stdout: '' }; };
+  const call = { tool_name: 'Bash', tool_input: { command: `for r in ${dirs}; do git -C $r push; gh pr merge 1 -R you/$r; done` }, cwd: '/work/priv' };
+  const result = decide(call, { run, home: '/home/you', now: () => clock });
+  assert.equal(result.decision, 'ask');
+  assert.ok(clock <= 16000, `${calls} lookups, ${clock} ms`);
+});
+
+test('the default of an unset variable is a possible value', () => {
+  assert.equal(bash('GIT="${GIT_BIN:-git}"\n"$GIT" push origin main', '/work/pub'), 'ask');
+  assert.equal(bash('${GIT:-git} push', '/work/pub'), 'ask');
+});
+
+test('a splatted PowerShell web request to GitHub is read', () => {
+  const call = (uri, method, body) => `$p = @{\n  Uri = '${uri}'\n  Method = '${method}'\n  Body = '${body}'\n}\nInvoke-RestMethod @p`;
+  assert.equal(pwsh(call('https://api.github.com/repos/you/priv', 'Patch', '{"private":false}')), 'deny');
+  assert.equal(pwsh(call('https://api.github.com/repos/you/priv/issues', 'Post', '{}')), 'ask');
+  assert.equal(pwsh(call('https://api.github.com/repos/you/priv', 'Get', '')), null);
+  assert.equal(pwsh(call('https://api.example.com/x', 'Post', '{"private":false}')), null);
+});
+
+test('a cd in a function body leaves the directory unknown', () => {
+  assert.equal(bash('cleanup() {\n cd /work/priv\n}\ntrap cleanup EXIT\ngit push', '/work/pub'), 'ask');
+  assert.equal(bash('f() { echo hi; }\nf\ngit push', '/work/priv'), null);
+  assert.equal(bash('echo y | if cd /work/pub; then git push; fi', '/work/priv'), 'ask');
+});
+
+test('a cd in a subshell after a keyword does not make a later push ask', () => {
+  assert.equal(bash('time (cd sub && make); git push', '/work/priv'), null);
+  assert.equal(bash('f() (cd sub && make); git push', '/work/priv'), null);
+  assert.equal(bash('x=$( { cd sub; ls; } ); git push', '/work/priv'), null);
+});
+
+test('a substitution in a push to a private repo does not ask by itself', () => {
+  assert.equal(bash('git push -u origin "$(git branch --show-current)"', '/work/priv'), null);
+  assert.equal(bash('git push -u origin "$(git branch --show-current)"', '/work/pub'), 'ask');
+  assert.equal(bash('git status "$(git push)"', '/work/pub'), 'ask');
+});
+
+test('a continued line inside $( … ) in a PowerShell string is one command', () => {
+  assert.equal(pwsh('Write-Host "$(git `\n  push origin main)"', '/work/pub'), 'ask');
+  assert.equal(pwsh('Write-Host "$(gh repo create x `\r\n  --public)"'), 'deny');
+  assert.equal(pwsh('Write-Host "$(git `\n  status)"', '/work/pub'), null);
+});

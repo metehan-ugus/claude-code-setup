@@ -115,6 +115,7 @@ function parseSegments(cmd, heredocs = true) {
   let docs = [];
   let pending = [];
   let escaped = -1; // index of the last escaped character
+  let joined = -1; // index of the last newline that a line continuation removed
   let nested = -1; // where the outermost string, ${…} or [[ … ]] ends
   let closing = -1; // the same, for a string: its closing quote
   // Bash escapes with a backslash; PowerShell with a backtick, and `C:\dir\"` ends a string.
@@ -142,7 +143,10 @@ function parseSegments(cmd, heredocs = true) {
         continue;
       }
       if (c === quote) quote = null;
-      else if (c === esc && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
+      else if (heredocs && quote === '"' && /^\\\r?\n/.test(cmd.slice(i, i + 3))) {
+        cur = cur.slice(0, -1);
+        i = cmd.indexOf('\n', i);
+      } else if (c === esc && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
       continue;
     }
     if (heredocs && c === "'" && startsAnsiC(cmd, i)) { quote = 'ansi'; cur += c; continue; }
@@ -158,9 +162,15 @@ function parseSegments(cmd, heredocs = true) {
       if (end > i && c === '"') closing = end;
     }
     if (c === "'" || c === '"') { quote = c; cur += c; continue; }
+    // A line continuation: Bash joins the two lines, PowerShell leaves a space between them.
+    if (c === esc && /^\r?\n/.test(cmd.slice(i + 1, i + 3))) {
+      if (!heredocs) cur += ' ';
+      i = joined = cmd.indexOf('\n', i);
+      continue;
+    }
     if (c === esc && i + 1 < cmd.length) { cur += c + cmd[++i]; escaped = i; continue; }
     // A # that starts a word opens a comment, up to the end of the line; quotes in it are text.
-    if (c === '#' && i > nested && (i === 0 || ((heredocs ? /[\s;&|()]/ : /[\s;&|(){}]/).test(cmd[i - 1]) && escaped !== i - 1))) {
+    if (c === '#' && i > nested && !(joined === i - 1 && /\S$/.test(cur)) && (i === 0 || ((heredocs ? /[\s;&|()]/ : /[\s;&|(){}]/).test(cmd[i - 1]) && escaped !== i - 1))) {
       while (i + 1 < cmd.length && cmd[i + 1] !== '\n') i++;
       continue;
     }
@@ -200,7 +210,13 @@ function parseSegments(cmd, heredocs = true) {
     cur += c;
   }
   end('');
-  return segs.filter((s) => s.text);
+  const kept = [];
+  for (const seg of segs) {
+    if (seg.text) kept.push(seg);
+    // `;;` on a line of its own ends the branch of the command before it.
+    if (seg.sep === ';;' && kept.length) kept[kept.length - 1].endsBranch = true;
+  }
+  return kept;
 }
 
 // Drop `case WORD in` and the pattern of each branch (`a|b)`), which are not commands, from
@@ -215,7 +231,7 @@ function dropCasePatterns(segs) {
   let pattern = false; // the next word is a pattern
   segs.forEach((seg, k) => {
     seg.marks = [];
-    if (depth && k && segs[k - 1].sep === ';;') pattern = true;
+    if (depth && k && segs[k - 1].endsBranch) pattern = true;
     let lead = '';
     let rest = seg.text;
     for (let changed = true; changed;) {
@@ -239,6 +255,7 @@ function dropCasePatterns(segs) {
       }
     }
     seg.text = (lead + rest).trim();
+    if (pattern && seg.sep === '|') seg.sep = ';'; // `a|b)` is no pipe
     out.push(seg);
   });
   return out;
@@ -371,7 +388,8 @@ function parseExecutable(seg, ps) {
   const esc = ps ? '`' : '\\';
   let text = '';
   let subst = false;
-  const take = (inner) => { subst = true; text += `\n${inner}\n`; };
+  let inner = ''; // only what the substitutions run
+  const take = (code) => { subst = true; text += `\n${code}\n`; inner += `${code}\n`; };
   for (let i = 0; i < seg.length; i++) {
     const c = seg[i];
     if (c === esc) { i++; text += ' '; continue; }
@@ -409,7 +427,7 @@ function parseExecutable(seg, ps) {
     }
     text += c;
   }
-  return { text, subst };
+  return { text, subst, inner };
 }
 
 // The text of each $(...) and `...` in a string: what an unquoted heredoc would run.
@@ -464,7 +482,13 @@ function tokenize(seg, ps) {
     }
     if (c === "'" || c === '"') { quote = c; has = true; continue; }
     if (!ps && c === '\\' && i + 1 < seg.length) { cur += seg[++i]; has = true; continue; }
-    if (/\s/.test(c)) { if (has || cur) words.push(cur); cur = ''; has = false; continue; }
+    // `push>log` is the word `push` and a redirection.
+    if (/\s/.test(c) || (/[<>]/.test(c) && !/^[\d<>&*]*$/.test(cur))) {
+      if (has || cur) words.push(cur);
+      cur = /\s/.test(c) ? '' : c;
+      has = false;
+      continue;
+    }
     cur += c;
   }
   if (has || cur) words.push(cur);
@@ -654,10 +678,12 @@ const MAX_VALUES = 32; // for one variable
 const MAX_VALUE_LENGTH = 10000;
 const MAX_TEXTS = 64; // readings of one segment
 const MAX_STEPS = 10000; // segments and readings in the whole command
+const MAX_LOOKUP_MS = 15000; // after this, git and gh are not called any more: the target is unknown
+const MAX_MS = 20000; // for everything; the example settings give the hook 30 seconds
 
 // Count one step. A command that takes too many fails the guard, which then asks (see main).
 function step(ctx) {
-  if (++ctx.steps.count > MAX_STEPS) throw new Error('the command is too complex to follow');
+  if (++ctx.steps.count > MAX_STEPS || ctx.elapsed() > MAX_MS) throw new Error('the command is too complex to follow');
 }
 
 // A variable keeps every value the command gives it, because the guard does not follow
@@ -752,10 +778,19 @@ function varNames(seg, ps) {
   return [...names];
 }
 
+// The other readings of a segment: with its known variables filled in, and with the default
+// of each `${name:-default}`.
+function expandVars(seg, ps, ctx) {
+  const texts = new Set(fillVars(seg, ps, ctx));
+  if (!ps) for (const text of [seg, ...texts]) texts.add(text.replace(/\$\{\w+:?[-=]([^{}$`'"]*)\}/g, '$1'));
+  texts.delete(seg);
+  return [...texts];
+}
+
 // The segment with its variables filled in, once for every combination of the values they may
 // have. Past MAX_TEXTS combinations each value is still used once. Empty when it uses no
 // variable whose value is known.
-function expandVars(seg, ps, ctx) {
+function fillVars(seg, ps, ctx) {
   if (!ctx.vars.size || !/[$@]/.test(seg)) return [];
   let picks = [new Map()];
   for (const name of varNames(seg, ps)) {
@@ -842,7 +877,10 @@ function resolveDir(cwd, p, home) {
 
 function makeCtx(deps) {
   const cache = new Map();
-  const run = deps.run;
+  const now = deps.now || Date.now;
+  const start = now();
+  const elapsed = () => now() - start;
+  const run = (cmd, args) => (elapsed() > MAX_LOOKUP_MS ? null : deps.run(cmd, args));
   const ctx = {
     home: deps.home,
     // Files this command writes before it may run them: resolved path -> { text, known }.
@@ -855,6 +893,9 @@ function makeCtx(deps) {
     // later command is not certain, so it is checked next to the repository found without it.
     exported: [],
     steps: { count: 0 },
+    elapsed,
+    // The whole command, for the values that are read out of context.
+    command: '',
     git(dir, args) {
       const r = run('git', ['-C', dir, ...args]);
       return r && r.code === 0 ? String(r.stdout).trim() : null;
@@ -1207,7 +1248,7 @@ const PS_WEB = new Set(['invoke-webrequest', 'invoke-restmethod', 'iwr', 'irm'])
 
 // A request body that makes a repository public (REST JSON, httpie's `private:=false`, or a
 // GraphQL mutation).
-const PUBLIC_BODY = [/"?visibility"?\s*:?[:=]\s*"?public/i, /"?private"?\s*:?[:=]\s*false/i];
+const PUBLIC_BODY = [/"?visibility"?\s*:?[:=]\s*"?public/i, /"?private"?\s*:?[:=]\s*\$?false/i];
 
 // curl's short options that take a value, in the same word (`-XPATCH`) or the next one.
 const CURL_VALUE_OPTIONS = 'AbcCdDeEFHKmoPQrtTuUwxXyYz';
@@ -1282,6 +1323,12 @@ function webMethod(words, psCmdlet) {
 function handleHttp(words, ctx) {
   const tool = baseName(words[0]);
   const psCmdlet = PS_WEB.has(tool) || (/^(curl|wget)$/.test(tool) && words.some((w) => PS_WEB_PARAM.test(w)));
+  // `Invoke-RestMethod @params`: look for the parameters in the whole command.
+  if (psCmdlet && words.some((w) => /^@[A-Za-z_]\w*$/.test(w)) && /(api|uploads)\.github\.com/i.test(ctx.command)
+    && /method\W{0,2}\s*=\s*['"]?(post|patch|put|delete|\$)/i.test(ctx.command)) {
+    if (PUBLIC_BODY.some((re) => re.test(ctx.command))) return [{ decision: 'deny', reason: DENY_PUBLIC }];
+    return [{ decision: 'ask', reason: `${tool}: writes to the GitHub API` }];
+  }
   const joined = words.join(' ');
   const github = /(api|uploads)\.github\.com/i.test(joined);
   // The URL may be held in a variable the guard cannot see.
@@ -1302,7 +1349,8 @@ function handleHttp(words, ctx) {
 }
 
 // Pattern scan for commands we cannot parse (command substitution, eval, Code Mode).
-function scanText(text) {
+function scanText(source) {
+  const text = source.replace(/[\\`]\r?\n/g, ' '); // line continuations
   const out = [];
   if (/\bgh\s+repo\s+(edit|create)\b[^\n]*(--visibility[= ]+public|--public)/i.test(text)) out.push({ decision: 'deny', reason: DENY_PUBLIC });
   if (/\bgit\b[^\n]*\bpush\b/i.test(text)) out.push({ decision: 'ask', reason: 'the command contains a git push whose target could not be resolved' });
@@ -1610,13 +1658,13 @@ function printedText(sources, ps, readWritten = () => undefined) {
 }
 
 // Text with quoted parts blanked out, so operators inside strings are not matched.
-function blankQuotes(text) {
-  return text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (m) => ' '.repeat(m.length));
+function blankQuotes(text, blank = ' ') {
+  return text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (m) => blank.repeat(m.length));
 }
 
 // The files a segment writes stdout to (`> f`, `>> f`, `1> f`, `&> f`) or reads stdin from (`< f`).
 function redirectTargets(text, op) {
-  const blank = blankQuotes(text);
+  const blank = blankQuotes(text, '_');
   const re = op === '<' ? /(^|[^<0-9])0?<(?![<(&])\s*/g : /(^|[^<>&0-9]|[^0-9]1)(?:>>?|&>>?)(?![&(])\s*/g;
   const out = [];
   for (let m; (m = re.exec(blank));) {
@@ -1776,7 +1824,11 @@ const LEAD = /^\s*(?:(\()|(\{)(?=\s|$)|(?:if|then|elif|else|do|while|until|!)(?=
 function leadingGroups(text) {
   const groups = [];
   let rest = text;
-  for (let m; (m = LEAD.exec(rest)); rest = rest.slice(m[0].length)) if (m[1] || m[2]) groups.push(m[1] || m[2]);
+  let body = false; // the next { opens a function body
+  for (let m; (m = LEAD.exec(rest)); rest = rest.slice(m[0].length)) {
+    if (m[1] || m[2]) groups.push({ kind: m[1] || m[2], body });
+    body = !m[1] && !m[2] && /^\s*function\s|\)$/.test(m[0]);
+  }
   return { groups, rest };
 }
 
@@ -1790,7 +1842,7 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
   // which holds again after an & because the list ran in the background.
   const frames = [{ kind: 'line', start: cwd, list: cwd }];
   const top = () => frames[frames.length - 1];
-  const openGroup = (kind, piped = false) => frames.push({ kind, piped, start: dir, list: dir });
+  const openGroup = (kind, more = {}) => frames.push({ kind, ...more, start: dir, list: dir });
   // End the innermost group of this kind and return it. Only a subshell can be ended from
   // inside another group.
   const closeGroup = (kind) => {
@@ -1902,7 +1954,8 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
     if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
     else {
       const ex = executableText(seg, ps);
-      if (ex.subst) results.push(...scanText(ex.text));
+      // handleGit has read the git command itself.
+      if (ex.subst) results.push(...scanText((name === 'git' && ex.inner) || ex.text));
     }
   };
 
@@ -1947,10 +2000,10 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       if (!['&&', '||', '|'].includes(before)) top().list = dir;
       for (const mark of segs[k].marks) if (mark !== 'esac') markCase(mark);
       const { groups, rest } = leadingGroups(seg);
-      for (const kind of groups) openGroup(kind, before === '|');
+      for (const { kind, body } of groups) openGroup(kind, { body, piped: before === '|' });
       const b = parenBalance(rest);
       for (let n = 0; n < b.opens; n++) openGroup('(');
-      grouped = groups.length > 0;
+      grouped = rest !== seg; // also `… | if cd x; then`
       closes = b.closes;
       inner = b.inner;
     }
@@ -1968,7 +2021,7 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       const ex = executableText(seg, ps);
       if (ex.subst) results.push(...scanText(ex.text));
       // `cd $(a || b)`: the substitution goes on, and the cd takes effect when it ends.
-      if (inner) top().start = unknownDir(dir);
+      if (inner && words.some((w) => w.includes('$('))) top().start = unknownDir(dir);
     } else {
       runSegment(seg, k, false);
       for (const text of texts) runSegment(text, k, true);
@@ -1983,6 +2036,8 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       // A { … } group runs in this shell, unless it is part of a pipeline.
       const group = /^\}/.test(seg) ? closeGroup('{') : null;
       if (group && (group.piped || sep === '|')) dir = group.start;
+      // Nobody knows whether and when the function is called.
+      else if (group && group.body && dir !== group.start) dir = unknownDir(group.start);
       for (; closes > 0; closes--) dir = closeGroup('(')?.start ?? dir;
     }
   }
@@ -2009,7 +2064,8 @@ function decide(input, deps) {
   const ti = input.tool_input || {};
   const cwd = input.cwd || process.cwd();
   if (tool === 'Bash' || tool === 'PowerShell') {
-    return combine(analyzeCommand(String(ti.command || ''), cwd, ctx, tool === 'PowerShell'));
+    ctx.command = String(ti.command || '');
+    return combine(analyzeCommand(ctx.command, cwd, ctx, tool === 'PowerShell'));
   }
   if (tool === 'REPL') return combine(scanText(String(ti.code || '')));
   if (tool.startsWith('mcp__') && /github/i.test(tool)) {
