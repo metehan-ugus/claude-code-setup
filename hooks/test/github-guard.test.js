@@ -981,3 +981,172 @@ test('variables: the same forms still ask when they push', () => {
   assert.equal(bash('curl -X POST "$B/repos/you/pub/issues" -d @i.json', '/work/priv'), 'ask');
   assert.equal(bash('curl -X POST "$GH_API/gists" -d @i.json', '/work/priv'), 'ask');
 });
+
+// --- 0.2.0: what the review of these fixes found ---
+test('many appends and values do not slow the guard down', () => {
+  const start = Date.now();
+  const bashAppends = Array.from({ length: 40 }, (_, i) => `A+=" --opt${i}"`).join('\n');
+  assert.equal(bash(`A=x\n${bashAppends}\ngit push`, '/work/pub'), 'ask');
+  const psAppends = Array.from({ length: 40 }, (_, i) => `$a += ' --opt${i}'`).join('\n');
+  assert.equal(pwsh(`$a = 'x'\n${psAppends}\ngit push`, '/work/pub'), 'ask');
+  // The hook has 30 seconds; a hook that times out does not stop the command.
+  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+});
+test('a command too complex to follow to the end fails closed', () => {
+  // Every value runs a shell that tries every value again.
+  const values = Array.from({ length: 30 }, (_, i) => `'bash -c "$A" ${i}'`).join(' ');
+  assert.throws(() => bash(`for A in ${values}; do bash -c "$A"; done; git status`, '/work/pub'), /too complex/);
+});
+test('a # inside nested quotes, ${…} or [[ … ]] is not a comment', () => {
+  for (const command of [
+    'git commit -m "$(printf "fix: issue #12")" && git push',
+    'T="$(git log -1 --format="%h # %s")"; git push',
+    'line=${line%% #*}; git push',
+    'while read -r d; do [[ $d =~ ^(#|$) ]] && continue; git push; done < l.txt',
+    'X="$(grep "it\'s" f)"; git push',
+  ]) assert.equal(bash(command, '/work/pub'), 'ask', command);
+  assert.equal(bash('echo "$(printf "issue #12")"; gh repo edit --visibility public', '/work/priv'), 'deny');
+  assert.equal(pwsh('Write-Host "Closes $(Get-Title "issue #12")"; git push', '/work/pub'), 'ask');
+  assert.equal(pwsh('Write-Host "$(Get-Title "issue #12")"; gh repo edit --visibility public', '/work/priv'), 'deny');
+  // Real comments after such text are still dropped.
+  assert.equal(bash('echo "$(printf "issue #12")" # git push\n[[ $a =~ b ]] # git push', '/work/pub'), null);
+});
+test('a cd inside a group that reads a pipe holds inside the group', () => {
+  assert.equal(bash('tar cf - . | (cd /work/pub && tar xf - && git add -A && git push)', '/work/priv'), 'ask');
+  assert.equal(bash('echo y | { cd /work/pub; git push; }', '/work/priv'), 'ask');
+  assert.equal(bash('echo y | { cd /work/priv; cat; }; git push', '/work/pub'), 'ask');
+  assert.equal(bash('{ cd /work/priv; ls; } | cat; git push', '/work/pub'), 'ask');
+  assert.equal(bash('{ cd /work/priv; ls; } & git push', '/work/pub'), 'ask');
+  assert.equal(bash('{ cd /work/pub; ls; }; git push', '/work/priv'), 'ask');
+});
+test('a background command inside a group stays in the group', () => {
+  assert.equal(bash('cd /work/pub && { npm start & } && git push', '/work/priv'), 'ask');
+  assert.equal(bash('cd /work/pub && (npm start & sleep 1; git push)', '/work/priv'), 'ask');
+  assert.equal(bash('cd /work/pub && read -r a <&3 && git push', '/work/priv'), 'ask');
+});
+test('a cd in a case branch leaves the directory after esac unknown', () => {
+  assert.equal(bash('case "$1" in a) cd /work/priv;; esac; git push', '/work/pub'), 'ask');
+  assert.equal(bash('case "$1" in a) cd /work/pub; git push;; esac', '/work/priv'), 'ask');
+  assert.equal(bash('case "$1" in a) cd /work/pub;; b) git push;; esac', '/work/priv'), null);
+  assert.equal(bash('case "$1" in a) echo a;; esac; git push', '/work/priv'), null);
+});
+test('"$(cat <<EOF)" is text only as an argument of git and gh', () => {
+  const doc = (body) => `"$(cat <<'EOF'\n${body}\nEOF\n)"`;
+  const python = "subprocess.run(['git', 'push'])\nos.system('git push')";
+  for (const program of ['python3 -c', 'node -e', 'ssh host', 'docker exec c sh -c', 'bash -c', 'eval']) {
+    assert.equal(bash(`${program} ${doc(python)}`, '/work/pub'), 'ask', program);
+  }
+  assert.equal(bash(`python3 -c ${doc("os.system('gh repo edit --visibility public')")}`, '/work/priv'), 'deny');
+  assert.equal(bash(`bash -lc 'git commit -m "$(cat <<EOF\nfix: a\n\nbody\nEOF\n)" && git push'`, '/work/pub'), 'ask');
+  assert.equal(bash(`echo '"$(cat <<E\n'; git push; echo '\nE\n)"'`, '/work/pub'), 'ask');
+  assert.equal(bash(`gh pr create --title x --body ${doc('Then run git push.')}`, '/work/priv'), null);
+  assert.equal(bash(`gh api graphql -f query=${doc('query { viewer { login } }')}`, '/work/priv'), null);
+});
+test('a substitution in the word of a case runs', () => {
+  assert.equal(bash('case "$(git push 2>&1)" in *rejected*) echo no;; esac', '/work/pub'), 'ask');
+  assert.equal(bash('case $(gh repo edit --visibility public) in *) echo no;; esac', '/work/priv'), 'deny');
+  assert.equal(bash('case "$(git status)" in *clean*) echo ok;; esac', '/work/pub'), null);
+});
+test('curl and wget as PowerShell aliases take -Method and -Body', () => {
+  const url = 'https://api.github.com/repos/you/priv';
+  for (const tool of ['curl', 'wget']) {
+    assert.equal(pwsh(`${tool} ${url} -Method Patch -Body '{"private":false}'`, '/work/priv'), 'deny', tool);
+    assert.equal(pwsh(`${tool} -Uri ${url}/issues -Meth Post -Body $b`, '/work/priv'), 'ask', tool);
+    assert.equal(pwsh(`${tool} ${url}`, '/work/priv'), null, tool);
+  }
+});
+test('an exported GIT_DIR or GH_REPO can add a question, never remove one', () => {
+  for (const command of [
+    "$env:GH_REPO = 'you/priv'; gh pr list; Remove-Item Env:GH_REPO; gh pr create --fill",
+    "$env:GIT_DIR = '/work/priv/.git'; git status; Remove-Item Env:GIT_DIR; git push",
+  ]) assert.equal(pwsh(command, '/work/pub'), 'ask', command);
+  for (const command of [
+    'export GIT_DIR=/work/priv/.git | cat; git push',
+    'export GIT_DIR=/work/priv/.git; env -u GIT_DIR git push',
+    'export GIT_DIR=/work/priv/.git; export -n GIT_DIR; git push',
+    'if [ -n "$X" ]; then export GIT_DIR=/work/priv/.git; fi; git push',
+    // gh repo commands do not read GH_REPO.
+    'export GH_REPO=you/priv; gh repo edit --description x',
+    'GH_REPO=you/priv gh repo archive',
+  ]) assert.equal(bash(command, '/work/pub'), 'ask', command);
+});
+test('Start-Process takes its arguments as an array', () => {
+  assert.equal(pwsh('Start-Process gh -ArgumentList @("repo","create","x","--public")', '/work/priv'), 'deny');
+  assert.equal(pwsh("Start-Process git -ArgumentList @('push', 'origin') -Wait", '/work/pub'), 'ask');
+  assert.equal(pwsh("Start-Process git -ArgumentList ('push') -Wait", '/work/pub'), 'ask');
+});
+test('a subshell after a keyword is read', () => {
+  assert.equal(bash('if true; then (git push); fi', '/work/pub'), 'ask');
+  assert.equal(bash('for d in a b; do (cd "$d" && git push); done', '/work/priv'), 'ask');
+  assert.equal(bash('for d in a; do (cd /work/pub && git push); done; git push', '/work/priv'), 'ask');
+  assert.equal(bash('if true; then (cd /work/priv && git status); fi; git push', '/work/pub'), 'ask');
+  assert.equal(bash('if true; then (git push); fi', '/work/priv'), null);
+});
+test('scripts written from a list or to a file named by a variable', () => {
+  assert.equal(pwsh("'git add -A', 'git push' | Set-Content p.ps1; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh("$f = 'p.ps1'; Set-Content $f 'git push'; & $f", '/work/pub'), 'ask');
+  assert.equal(pwsh("$f = 'p.ps1'; Set-Content $f 'git push'; ./p.ps1", '/work/pub'), 'ask');
+  assert.equal(bash("f=x.sh; echo 'git push' > $f; sh x.sh", '/work/pub'), 'ask');
+  assert.equal(pwsh("$c = 'npm test'; Set-Content t.ps1 $c; ./t.ps1", '/work/priv'), null);
+  assert.equal(pwsh("$c = 'git push'; Set-Content t.ps1 $c; ./t.ps1", '/work/pub'), 'ask');
+  assert.equal(pwsh('Set-Content t.ps1 $c; ./t.ps1', '/work/priv'), 'ask');
+});
+test('other spellings: f () with a space, wsl --option=value, many loop values', () => {
+  assert.equal(bash('f () { git push; }; f', '/work/pub'), 'ask');
+  assert.equal(pwsh('wsl --distribution=Ubuntu git push', '/work/pub'), 'ask');
+  const items = Array.from({ length: 12 }, (_, i) => `"npm run t${i}"`).join(' ');
+  assert.equal(bash(`for c in ${items} "git push"; do $c; done`, '/work/pub'), 'ask');
+  assert.equal(bash(`for c in ${items}; do $c; done`, '/work/pub'), null);
+  // Every combination of two variables, not only the matching positions.
+  assert.equal(bash('for g in git ls; do for v in status push; do $g $v; done; done', '/work/pub'), 'ask');
+});
+test('a known or clearly unrelated variable does not ask', () => {
+  assert.equal(bash("Q='query { viewer { login } }'; gh api graphql -f query=\"$Q\"", '/work/priv'), null);
+  assert.equal(pwsh("$q = 'query { viewer { login } }'; gh api graphql -f query=$q", '/work/priv'), null);
+  assert.equal(bash('URL=http://localhost:3000; curl -X POST "$URL/repos" -d @a.json', '/work/priv'), null);
+  assert.equal(pwsh('$adb = Join-Path $sdk "adb.exe"; & $adb push app.apk /sdcard/', '/work/priv'), null);
+  assert.equal(bash('$DOCKER push registry.example.com/app:1', '/work/priv'), null);
+  assert.equal(pwsh('$cmd = "npm run $task"; Invoke-Expression $cmd', '/work/priv'), null);
+  // …but these may be git.
+  assert.equal(bash('GIT=$(command -v git); $GIT push', '/work/pub'), 'ask');
+  assert.equal(pwsh('$g = (Get-Command git).Source; & $g push', '/work/pub'), 'ask');
+  assert.equal(pwsh('$cmd = "git push $remote"; Invoke-Expression $cmd', '/work/pub'), 'ask');
+});
+test('a substitution in the argument of cd runs', () => {
+  assert.equal(bash('cd "$(git push >&2; pwd)"', '/work/pub'), 'ask');
+  assert.equal(bash('cd "$(git rev-parse --show-toplevel)"', '/work/pub'), null);
+});
+test('a substitution in an assignment runs', () => {
+  assert.equal(bash('OUT="$(git push 2>&1)"; echo "$OUT"', '/work/pub'), 'ask');
+  assert.equal(bash('OUT="$(gh repo edit --visibility public)"', '/work/priv'), 'deny');
+  assert.equal(bash('OUT="$(git status)"; echo "$OUT"', '/work/pub'), null);
+  // A message kept in a variable is text until something runs it.
+  const doc = `"$(cat <<'EOF'\nthen git push\nEOF\n)"`;
+  assert.equal(bash(`MSG=${doc}; git commit -m "$MSG"`, '/work/pub'), null);
+  assert.equal(bash(`CMD=${doc.replace('then ', '')}; bash -c "$CMD"`, '/work/pub'), 'ask');
+});
+test('a cd inside $( … ) counts for the commands after it in there', () => {
+  assert.equal(bash('OUT=$(cd /work/pub && git push 2>&1)', '/work/priv'), 'ask');
+  assert.equal(bash('echo $(cd /work/pub; ls; git push)', '/work/priv'), 'ask');
+  assert.equal(bash('OUT=$(ls $(pwd) && cd /work/pub && git push)', '/work/priv'), 'ask');
+  // It ends with the substitution.
+  assert.equal(bash('OUT=$(cd /work/pub && ls); git push', '/work/priv'), null);
+  assert.equal(bash('OUT=$(cd /work/priv && ls); git push', '/work/pub'), 'ask');
+});
+
+test('a cd inside a PowerShell $( … ) moves the session', () => {
+  assert.equal(pwsh('Write-Host "$(cd /work/pub)"; git push', '/work/priv'), 'ask');
+  assert.equal(pwsh('Write-Host "$(Get-Date)"; git push', '/work/priv'), null);
+});
+
+test('comments and case patterns inside $( … ) do not end it early', () => {
+  assert.equal(pwsh('Write-Host "$(# it\'s a note\nls)"; [void](git push)', '/work/pub'), 'ask');
+  assert.equal(bash('echo "$(ls || case "$1" in a) git push;; *) echo no;; esac)"', '/work/pub'), 'ask');
+  assert.equal(bash('echo "$(git log | grep -c case) in main"; ls', '/work/pub'), null);
+});
+
+test('a cd to a computed directory leaves the directory unknown', () => {
+  assert.equal(bash('cd "$(pwd)/../pub" && git push', '/work/priv'), 'ask');
+  assert.equal(bash('cd $(git rev-parse --show-toplevel || pwd); git push', '/work/priv'), 'ask');
+  assert.equal(bash('cd $(git rev-parse --show-toplevel || pwd); git status', '/work/priv'), null);
+});
