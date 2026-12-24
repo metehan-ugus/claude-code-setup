@@ -73,7 +73,7 @@ JSON on stdin; the hook answers with `deny`, `ask`, or nothing.
 How it works:
 
 - It splits the command into simple commands on `;`, `&&`, `|` and newlines,
-  respecting quotes and comments, and follows `cd`, `bash -c` (also inside a flag
+  respecting quotes, comments and continued lines, and follows `cd`, `bash -c` (also inside a flag
   cluster such as `-lc`), `pwsh -Command` and `pwsh -EncodedCommand`.
 - It finds a command wherever the shell starts one: after `if`, `then`,
   `do`, `else` and `!`, in a `case` branch and in `trap '…'`; behind `sudo`,
@@ -83,12 +83,16 @@ How it works:
   `Start-Process -ArgumentList`; and behind a `git -c alias.x=…` alias.
 - Variables the command sets are followed: `CMD='git push'; $CMD` is a push.
   The guard does not know which branch of an `if` runs, so a variable keeps
-  every value it was given, and each one is checked next to the text as
-  written. A known value can add a question, never remove one.
+  every value it was given, and they are checked next to the text as written.
+  A known value can add a question, never remove one.
+- A hook that times out does not stop the command, so the work per command is
+  limited in steps and in time. When a command that mentions git or gh goes
+  past the limit, the guard asks.
 - It checks the directory and repository the command really uses: `git -C`,
   `--git-dir`, `GIT_DIR`, `GH_REPO`, `env -C`, `pushd`/`popd` and `cd -` are
-  followed, and a `cd` in a subshell, in a pipe or in the background ends
-  there.
+  followed. A `cd` in a subshell, in `$( … )`, in one part of a pipe or in the
+  background ends there. After a `case` with a `cd` in a branch, the directory
+  counts as unknown.
 - Flags are read the way the program reads them: `--flag value` and
   `--flag=value`, the last of a repeated flag, pflag booleans such as
   `--public=true`, and PowerShell's `-Param:value` and abbreviations.
@@ -140,6 +144,11 @@ has no valid time, the guard asks as usual.
 It reads command text, so a determined script can still reach GitHub in
 ways it does not recognise. It is a seatbelt for an assistant that is trying to
 follow the rules, not a sandbox.
+
+Known gaps are listed under "Next" in [ROADMAP.md](ROADMAP.md). The one most
+likely to matter: a remote that uses an SSH host alias
+(`git@github-work:you/repo.git`, common with two GitHub accounts) is not
+recognised as GitHub, so a push to it runs without a question.
 
 ## How to use it
 

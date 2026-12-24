@@ -15,9 +15,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Security
 
-The gaps the reviewer found during 0.1.3. Each let a push or another public
-change run without a question, or a repo become public without a deny.
+The gaps the reviewer found during 0.1.3, and those found while reviewing
+their fixes. Each let a push or another public change run without a question, or
+a repo become public without a deny.
 
+- GitHub guard: a command that continues on the next line (a backslash at the
+  end of the line in Bash, a backtick in PowerShell) is read as one command.
+  In every earlier version, `git add -A && \` with the push on the next line
+  passed.
 - GitHub guard: PowerShell commands inside any block or group are found
   (`if (…) { git push }`, `try`, `foreach`, `ForEach-Object`,
   `Invoke-Command`, `[void](…)`), and so is a script written with
@@ -37,6 +42,14 @@ change run without a question, or a repo become public without a deny.
 - GitHub guard: `stdbuf`, `setsid`, `flock`, `find -exec` and `wsl` no longer
   hide the command they run, and `gh repo sync`, `gh workflow`, `gh run` and
   `gh label` writes and `git subtree push` are checked.
+- GitHub guard: a substitution in a plain assignment (`OUT="$(git push)"`) and
+  a push after a `cd` inside `$( … )` are found.
+- GitHub guard: the work and the time per command are limited. A command too
+  complex to follow, or with too many repositories to look up, asks instead of
+  running into the hook timeout, which would let it through.
+- GitHub guard: a script written to a quoted file name (`cat > "run.sh"`) and
+  then run is read, and so are `git push>log`, `${GIT:-git} push` and a
+  splatted `Invoke-RestMethod @params`.
 - GitHub guard: `#` comments (and `<# … #>`) are dropped before parsing. Two
   apostrophes in comments (`# don't … # it's`) used to pair up and hide the
   push between them.
@@ -46,6 +59,8 @@ change run without a question, or a repo become public without a deny.
 - GitHub guard: Claude Code's own commit form
   (`git commit -m "$(cat <<'EOF' … EOF)"`) no longer asks or denies when the
   message mentions a push or a visibility change.
+- GitHub guard: `git push -u origin "$(git branch --show-current)"` in a
+  private repo no longer asks.
 
 ### Changed
 

@@ -4,7 +4,7 @@ Things that went wrong, or nearly did, while building and running this setup.
 Each entry says what happened, how it was noticed, how it was fixed and what
 changed in the way the setup is built.
 
-Entries 1–3 and 8–11 are about the GitHub guard and its tests. Entries 4–7
+Entries 1–3 and 8–13 are about the GitHub guard and its tests. Entries 4–7
 come from the scheduled tasks and the architecture write-up; their fixes are
 in the [task templates](../scheduled-tasks/) and in
 [`architecture.md`](architecture.md#problems-found-while-running-it).
@@ -319,3 +319,36 @@ the new version reads those commands properly.
 **Lesson.** Tests show that a rule catches what it should. Only real use shows
 what else it catches. Before releasing a stricter guard, replay real commands
 and read the difference.
+
+## 13. The fixes for the gaps opened new ones
+
+**What happened.** The seven groups of fixes for 0.2.0 passed 158 tests, a
+replay of real commands and 300,000 damaged inputs. They still made the guard
+worse in places. It kept every value of a variable, so a command with a few
+dozen `x+=…` lines doubled its work each time until the hook timed out, and a
+hook that times out does not stop the command. Dropping `#` comments had cut a
+command short at a `#` inside a nested string, which hid the push after it.
+
+**How it was noticed.** An independent reviewer sub-agent read the diff without
+being told what to expect, and found seven such regressions. After those were
+fixed, a script generated commands from everyday building blocks and ran them
+in real Bash and PowerShell, with a fake `git` and `gh` that only wrote down
+how they were called. In about 2,300 commands the guard had missed five pushes
+to a public repo. One pattern was common, and 0.1.3 had missed it too:
+`OUT=$(cd ../other && git push)`.
+
+A second review of those fixes found the plainest gap of all, there since the
+first version: a backslash at the end of a line. `git add -A && \` with
+`git push` on the next line passed without a question, and that is how most
+long commands are written.
+
+**Fix.** Limits on the values, steps and time per command, with a question when
+they run out. Continued lines are joined before anything else is read. The
+parser knows where a string or a substitution really ends, and one stack
+follows every group that can change the directory. Each finding got a failing
+test first.
+
+**Lesson.** The tests, the replay and the damaged inputs shared a blind spot:
+they compared the guard with the author's idea of the shell, or with its own
+last version. Where the real thing can be run safely, compare with that. And
+before testing rare forms, write down the forms people use every day.
