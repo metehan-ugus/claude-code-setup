@@ -91,6 +91,11 @@ function nestedEnd(cmd, i, ps) {
       return cmd.length;
     }
   }
+  return expansionEnd(cmd, i, ps);
+}
+
+// The same for `${…}` and `[[ … ]]` only.
+function expansionEnd(cmd, i, ps) {
   if (cmd[i] === '$' && cmd[i + 1] === '{') {
     let depth = 0;
     for (let j = i + 1; j < cmd.length && cmd[j] !== '\n'; j++) {
@@ -346,6 +351,8 @@ function closingParen(s, i, ps) {
       }
     }
     if (c === '\n' && pending.length) { j = readHeredocBodies(s, j + 1, pending) - 1; pending = []; continue; }
+    const skip = expansionEnd(s, j, ps);
+    if (skip > j) { j = skip; continue; }
     if (c === '#' && (ps ? /[\s;&|(){}]/ : /[\s;&|(]/).test(s[j - 1])) {
       while (j + 1 < s.length && s[j + 1] !== '\n') j++;
       continue;
@@ -375,7 +382,8 @@ function closingParen(s, i, ps) {
 // is kept whole, so text after a ) the parse misreads is still scanned.
 // Returns the text to scan and whether it contains a substitution; when the parse is unsure,
 // the whole command.
-function executableText(seg, ps) {
+function executableText(source, ps) {
+  const seg = ps ? source.replace(/`\r?\n/g, ' ') : source; // line continuations in a string
   try {
     return parseExecutable(seg, ps);
   } catch (e) {
@@ -456,6 +464,27 @@ function substitutions(text) {
 
 // Split one simple command into words, removing quotes.
 // In PowerShell mode a backslash is a normal character (Windows paths).
+// `git push …`, also with options before the subcommand.
+function isPush(words) {
+  if (baseName(words[0]) !== 'git') return false;
+  let i = 1;
+  while (i < words.length && words[i].startsWith('-')) i += /^(-[Cc]|--git-dir|--work-tree|--namespace)$/.test(words[i]) ? 2 : 1;
+  return words[i] === 'push';
+}
+
+// The index of the last character of the substitution that starts at i, or i when none does
+// or it does not end in this text.
+function substitutionEnd(seg, i, ps) {
+  const paren = seg[i] === '$' && seg[i + 1] === '(';
+  if (!paren && (ps || seg[i] !== '`')) return i;
+  try {
+    return paren ? closingParen(seg, i, ps) : closingBacktick(seg, i);
+  } catch (e) {
+    if (!(e instanceof Unsure)) throw e;
+    return i;
+  }
+}
+
 function tokenize(seg, ps) {
   const words = [];
   let cur = '';
@@ -482,8 +511,11 @@ function tokenize(seg, ps) {
     }
     if (c === "'" || c === '"') { quote = c; has = true; continue; }
     if (!ps && c === '\\' && i + 1 < seg.length) { cur += seg[++i]; has = true; continue; }
-    // `push>log` is the word `push` and a redirection.
-    if (/\s/.test(c) || (/[<>]/.test(c) && !/^[\d<>&*]*$/.test(cur))) {
+    // An unquoted $( … ) belongs to its word, with the spaces in it.
+    const end = substitutionEnd(seg, i, ps);
+    if (end > i) { cur += seg.slice(i, end + 1); has = true; i = end; continue; }
+    // `push>log` is the word `push` and a redirection; so is `push&>log`.
+    if (/\s/.test(c) || ((/[<>]/.test(c) || (c === '&' && seg[i + 1] === '>')) && !/^[\d<>&*]*$/.test(cur))) {
       if (has || cur) words.push(cur);
       cur = /\s/.test(c) ? '' : c;
       has = false;
@@ -612,10 +644,23 @@ function openPsGroups(cmd) {
   let out = '';
   let opened = false;
   let i = 0;
+  let start = 0; // where the current command begins in `out`
   try {
     for (; i < cmd.length; i++) {
       const c = cmd[i];
       let end = i;
+      // `git -C $(…) push`: the brackets are an argument. They run first, so they go on a
+      // line before the command, and a mark stays in their place.
+      const paren = c === '$' && cmd[i + 1] === '(' ? i + 1 : c === '(' && /\s/.test(cmd[i - 1]) ? i : -1;
+      if (paren !== -1 && /(?:^|[\s\\/&])(?:git|gh)(?:\.exe)?\s/i.test(out.slice(start))) {
+        end = closingParen(cmd, paren - 1, true);
+        const inner = cmd.slice(paren + 1, end);
+        out = `${out.slice(0, start)}${openPsGroups(inner) ?? inner}\n${out.slice(start)}$(0)`;
+        start = out.lastIndexOf('\n') + 1;
+        opened = true;
+        i = end;
+        continue;
+      }
       if (c === '`') end = i + 1;
       else if (psHereStringEnd(cmd, i) !== -1) end = psHereStringEnd(cmd, i) - 1;
       else if (c === "'") end = skipSingle(cmd, i);
@@ -623,8 +668,9 @@ function openPsGroups(cmd) {
       else if (c === '$' && cmd[i + 1] === '{') end = Math.max(i, cmd.indexOf('}', i));
       else if (c === '<' && cmd[i + 1] === '#') end = cmd.includes('#>', i) ? cmd.indexOf('#>', i) + 1 : cmd.length;
       else if (c === '#' && (i === 0 || /[\s;&|(){}]/.test(cmd[i - 1]))) end = cmd.includes('\n', i) ? cmd.indexOf('\n', i) - 1 : cmd.length;
-      if (end === i && /[(){}]/.test(c)) { out += '\n'; opened = true; continue; }
+      if (end === i && /[(){}]/.test(c)) { out += '\n'; start = out.length; opened = true; continue; }
       out += cmd.slice(i, end + 1);
+      if (end === i && /[\n;|&]/.test(c)) start = out.length;
       i = end;
     }
   } catch (e) {
@@ -976,6 +1022,15 @@ function subtreePushArgs(args) {
   return rest[0] === 'push' ? rest.slice(1) : null;
 }
 
+// Whether an address that names no GitHub repository may still be one, because the shell
+// fills in a part of it: `https://github.com/you/$(basename "$PWD").git`.
+function mayBeGithub(url) {
+  const bare = url.replace(/\$\([^)]*\)|`[^`]*`/g, '$X');
+  if (!bare.includes('$')) return false;
+  const host = /^\w+:\/\/(?:[^/]*@)?([^/:]*)/.exec(bare);
+  return /github\.com/i.test(bare) || Boolean(host && host[1].includes('$'));
+}
+
 function handleGit(words, cwd, ctx, depth = 0) {
   let i = 1;
   let dir = cwd;
@@ -1027,6 +1082,7 @@ function handleGit(words, cwd, ctx, depth = 0) {
   }
   if (!url) return [{ decision: 'ask', reason: 'git push: could not determine the target repository' }];
   const slug = githubSlug(url);
+  if (!slug && mayBeGithub(url)) return [{ decision: 'ask', reason: 'git push: the address is only known when the command runs' }];
   if (!slug) return []; // not GitHub (local path, GitLab, ...)
   const r = checkSlug(ctx, slug, 'git push');
   return r ? [r] : [];
@@ -1325,8 +1381,9 @@ function handleHttp(words, ctx) {
   const psCmdlet = PS_WEB.has(tool) || (/^(curl|wget)$/.test(tool) && words.some((w) => PS_WEB_PARAM.test(w)));
   // `Invoke-RestMethod @params`: look for the parameters in the whole command.
   if (psCmdlet && words.some((w) => /^@[A-Za-z_]\w*$/.test(w)) && /(api|uploads)\.github\.com/i.test(ctx.command)
-    && /method\W{0,2}\s*=\s*['"]?(post|patch|put|delete|\$)/i.test(ctx.command)) {
-    if (PUBLIC_BODY.some((re) => re.test(ctx.command))) return [{ decision: 'deny', reason: DENY_PUBLIC }];
+    && /method['"]?[\s:=]+['"]?(post|patch|put|delete|\$)/i.test(ctx.command)) {
+    const onlyGithub = (ctx.command.match(/https?:\/\/[^/\s'"]+/gi) || []).every((u) => /github\.com$/i.test(u));
+    if (onlyGithub && PUBLIC_BODY.some((re) => re.test(ctx.command))) return [{ decision: 'deny', reason: DENY_PUBLIC }];
     return [{ decision: 'ask', reason: `${tool}: writes to the GitHub API` }];
   }
   const joined = words.join(' ');
@@ -1350,7 +1407,7 @@ function handleHttp(words, ctx) {
 
 // Pattern scan for commands we cannot parse (command substitution, eval, Code Mode).
 function scanText(source) {
-  const text = source.replace(/[\\`]\r?\n/g, ' '); // line continuations
+  const text = source.replace(/\\\r?\n/g, ' '); // line continuations
   const out = [];
   if (/\bgh\s+repo\s+(edit|create)\b[^\n]*(--visibility[= ]+public|--public)/i.test(text)) out.push({ decision: 'deny', reason: DENY_PUBLIC });
   if (/\bgit\b[^\n]*\bpush\b/i.test(text)) out.push({ decision: 'ask', reason: 'the command contains a git push whose target could not be resolved' });
@@ -1820,16 +1877,16 @@ function recordRepoEnv(text, ps, ctx) {
 
 // The groups a segment opens before its command, in order: `(` for a subshell, `{` for a
 // group or a function body. `rest` is the text after them.
-const LEAD = /^\s*(?:(\()|(\{)(?=\s|$)|(?:if|then|elif|else|do|while|until|!)(?=[\s(]|$)|function\s+[\w.:-]+(?=\s)|[A-Za-z_][\w.:-]*\s*\(\)(?=\s*\{))/;
-function leadingGroups(text) {
+const LEAD = /^\s*(?:(\()|(\{)(?=\s|$)|(?:if|then|elif|else|do|while|until|!)(?=[\s(]|$)|function\s+[\w.:-]+(?:\s*\(\))?(?=\s|$)|[A-Za-z_][\w.:-]*\s*\(\)(?=\s*(?:\{|$)))/;
+function leadingGroups(text, afterName) {
   const groups = [];
   let rest = text;
-  let body = false; // the next { opens a function body
+  let body = afterName; // the next { opens a function body
   for (let m; (m = LEAD.exec(rest)); rest = rest.slice(m[0].length)) {
     if (m[1] || m[2]) groups.push({ kind: m[1] || m[2], body });
     body = !m[1] && !m[2] && /^\s*function\s|\)$/.test(m[0]);
   }
-  return { groups, rest };
+  return { groups, rest, named: body && !rest.trim() };
 }
 
 function analyzeLine(command, cwd, ctx, ps, depth) {
@@ -1954,8 +2011,8 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
     if (name === 'eval' || (ps && EXPRESSION_RUNNERS.has(name))) results.push(...scanText(seg));
     else {
       const ex = executableText(seg, ps);
-      // handleGit has read the git command itself.
-      if (ex.subst) results.push(...scanText((name === 'git' && ex.inner) || ex.text));
+      // handleGit has read a push itself.
+      if (ex.subst) results.push(...scanText((isPush(words) && ex.inner) || ex.text));
     }
   };
 
@@ -1989,6 +2046,7 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
     }
   };
 
+  let afterName = false; // the segment before was `name()`, so a { opens its body
   for (let k = 0; k < segs.length; k++) {
     const { text: seg, sep } = segs[k];
     const before = k ? segs[k - 1].sep : ';';
@@ -1999,7 +2057,8 @@ function analyzeLine(command, cwd, ctx, ps, depth) {
       if (before === '&') dir = top().list;
       if (!['&&', '||', '|'].includes(before)) top().list = dir;
       for (const mark of segs[k].marks) if (mark !== 'esac') markCase(mark);
-      const { groups, rest } = leadingGroups(seg);
+      const { groups, rest, named } = leadingGroups(seg, afterName);
+      afterName = named;
       for (const { kind, body } of groups) openGroup(kind, { body, piped: before === '|' });
       const b = parenBalance(rest);
       for (let n = 0; n < b.opens; n++) openGroup('(');

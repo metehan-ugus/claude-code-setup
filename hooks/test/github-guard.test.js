@@ -1257,3 +1257,60 @@ test('a continued line inside $( … ) in a PowerShell string is one command', (
   assert.equal(pwsh('Write-Host "$(gh repo create x `\r\n  --public)"'), 'deny');
   assert.equal(pwsh('Write-Host "$(git `\n  status)"', '/work/pub'), null);
 });
+
+test('a push to a computed address asks', () => {
+  for (const c of [
+    'git push https://x-access-token:$(gh auth token)@github.com/you/pub.git HEAD:main',
+    'git push "https://github.com/you/$(basename "$PWD").git" main',
+    'git push --repo="https://github.com/$(gh api user -q .login)/pub.git" main',
+    'git push https://`hostname`/you/pub.git',
+    'git -C $(git rev-parse --show-toplevel) push origin main',
+    'git submodule foreach git push origin $(git branch --show-current)',
+  ]) assert.equal(bash(c, '/work/pub'), 'ask', c);
+  assert.equal(pwsh('git push "https://github.com/you/$(Split-Path -Leaf .).git"', '/work/pub'), 'ask');
+  assert.equal(pwsh('git -C $(git rev-parse --show-toplevel) push', '/work/pub'), 'ask');
+  assert.equal(bash('git push "https://gitlab.com/you/$(basename "$PWD").git" main', '/work/pub'), null);
+  assert.equal(bash('git push https://x:$(cat token)@github.com/you/priv.git', '/work/pub'), null);
+  assert.equal(bash('git push origin $(git branch --show-current)', '/work/priv'), null);
+});
+
+test('a function body on the next line is one too', () => {
+  assert.equal(bash('cleanup()\n{\n  cd /work/priv\n}\ngit push', '/work/pub'), 'ask');
+  assert.equal(bash('function f() {\n  cd /work/priv\n}\ngit push', '/work/pub'), 'ask');
+  assert.equal(bash('function f()\n{\n  ls\n}\ngit push', '/work/priv'), null);
+});
+
+test('&> glued to a word is a redirection', () => {
+  assert.equal(bash('git push&>push.log', '/work/pub'), 'ask');
+  assert.equal(bash('git push&>push.log', '/work/priv'), null);
+});
+
+test('a splatted request may give its method apart, and may go to another API', () => {
+  const params = (host) => `$p = @{ Uri='https://${host}/repos/you/priv'; Headers=$h }\n`;
+  assert.equal(pwsh(`${params('api.github.com')}Invoke-RestMethod @p -Method Patch -Body '{"private":false}'`), 'deny');
+  assert.notEqual(pwsh(`${params('api.example.com')}irm https://api.github.com/user\nInvoke-RestMethod @p -Method Patch -Body '{"private":false}'`), 'deny');
+});
+
+test('a backtick at the end of a line of Bash text joins nothing', () => {
+  const body = 'gh pr create --title x --body-file - <<\'EOF\'\n- wraps `git`\n- push is not affected\nEOF';
+  assert.equal(bash(body, '/work/priv'), null);
+});
+
+test('a computed argument inside a PowerShell block stays in its command', () => {
+  for (const c of [
+    'if ($true) { git -C $(echo /work/pub) push }',
+    '[void](git -C $(echo /work/pub) push)',
+    'try { git -C (Resolve-Path ../pub) push } catch { }',
+    'foreach ($i in 1..2) { git push "https://github.com/you/$(echo pub).git" }',
+    'if ($true) { git log $(git push) }',
+  ]) assert.equal(pwsh(c, '/work/pub'), 'ask', c);
+  assert.equal(pwsh('if ($true) { git -C (Resolve-Path ../pub) status }', '/work/pub'), null);
+  assert.equal(pwsh('if ($true) { git push origin (git branch --show-current) }', '/work/priv'), null);
+});
+
+test('${x%% #*} and [[ … ]] inside a quoted $( … ) hold no comment', () => {
+  assert.equal(bash('OUT="$(a=${b%% #*}; case "$1" in\n  q)\n    ls\n    ;;\n  a|b) ls ;;\nesac && git commit -m "x" && git push)"', '/work/pub'), 'ask');
+  assert.equal(bash('OUT="$(a=${b%% #*}; echo "x"; git push)"', '/work/pub'), 'ask');
+  assert.equal(bash('OUT="$([[ $a =~ ^(#|x) ]] && echo "x" && git push)"', '/work/pub'), 'ask');
+  assert.equal(bash('OUT="$(a=${b%% #*}; echo "x"; git log)"', '/work/pub'), null);
+});
