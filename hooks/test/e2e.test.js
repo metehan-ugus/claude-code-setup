@@ -128,6 +128,12 @@ test('unattended: a file saved with a byte order mark is read', () => {
   assert.equal(runUnattended('\uFEFF' + inHours(1), asks).permissionDecision, 'deny');
 });
 
+// What `>` writes in Windows PowerShell 5.1.
+test('unattended: a UTF-16 file is read', () => {
+  assert.equal(runUnattended(Buffer.from('\uFEFF' + inHours(1), 'utf16le'), asks).permissionDecision, 'deny');
+  assert.equal(runUnattended(Buffer.from('\uFEFF' + inHours(-1), 'utf16le'), asks).permissionDecision, 'ask');
+});
+
 test('unattended: input the guard cannot read is denied too', () => {
   assert.equal(runUnattended(inHours(1), '{not json git push').permissionDecision, 'deny');
 });

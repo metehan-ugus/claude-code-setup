@@ -2026,8 +2026,10 @@ function whenUnattended(result) {
   if (result.decision !== 'ask') return result;
   let until;
   try {
-    const text = fs.readFileSync(path.join(__dirname, 'unattended.json'), 'utf8').replace(/^\uFEFF/, '');
-    until = JSON.parse(text).until;
+    const raw = fs.readFileSync(path.join(__dirname, 'unattended.json'));
+    // `>` in Windows PowerShell 5.1 writes UTF-16.
+    const text = raw.toString(raw[0] === 0xff && raw[1] === 0xfe ? 'utf16le' : 'utf8');
+    until = JSON.parse(text.replace(/^\uFEFF/, '')).until;
   } catch {
     return result;
   }
