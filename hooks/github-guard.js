@@ -228,7 +228,7 @@ function parseSegments(cmd, heredocs = true) {
 // the segments, so a branch starts with its command and the ) of a pattern closes no subshell.
 // A word that runs something (`case "$(git push)" in`) is kept as an argument of `:`. Each
 // segment lists in `marks` where a case, a branch or an esac was.
-const CASE_HEAD = /^((?:(?:then|do|else|elif|if|while|until|!|\{)\s+|\(\s*)*)case\s+((?:\$\([^()]*\)|\$(?!\()|[^\s'"\\$]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*")+)\s+in(?=\s|$)/;
+const CASE_HEAD = /^((?:(?:then|do|else|elif|if|while|until|!|\{)\s+|(?:[\w]+=)?\$?\(\s*)*)case\s+((?:\$\([^()]*\)|\$(?!\()|[^\s'"\\$]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*")+)\s+in(?=\s|$)/;
 const CASE_PATTERN = /^\s*\(?(?:[^()'"\\]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*")*\)/;
 function dropCasePatterns(segs) {
   const out = [];

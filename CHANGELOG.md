@@ -50,6 +50,8 @@ a repo become public without a deny.
 - GitHub guard: a script written to a quoted file name (`cat > "run.sh"`) and
   then run is read, and so are `git push>log`, `${GIT:-git} push` and a
   splatted `Invoke-RestMethod @params`.
+- GitHub guard: a push whose directory or address the command computes
+  (`git -C $(…) push`) asks.
 - GitHub guard: `#` comments (and `<# … #>`) are dropped before parsing. Two
   apostrophes in comments (`# don't … # it's`) used to pair up and hide the
   push between them.

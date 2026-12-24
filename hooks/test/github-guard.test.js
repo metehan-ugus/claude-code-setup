@@ -1314,3 +1314,11 @@ test('${x%% #*} and [[ … ]] inside a quoted $( … ) hold no comment', () => {
   assert.equal(bash('OUT="$([[ $a =~ ^(#|x) ]] && echo "x" && git push)"', '/work/pub'), 'ask');
   assert.equal(bash('OUT="$(a=${b%% #*}; echo "x"; git log)"', '/work/pub'), null);
 });
+
+test('a case inside $( … ) is read branch by branch', () => {
+  const inCase = (c) => `OUT=$(case "$1" in\n  q)\n    ls\n    ;;\n  a|b) ${c} ;;\nesac)`;
+  assert.equal(bash(inCase('gh repo edit --visibility public'), '/work/priv'), 'deny');
+  assert.equal(bash(inCase('git push'), '/work/pub'), 'ask');
+  assert.equal(bash(`${inCase('cd /work/pub')}; git push`, '/work/priv'), null);
+  assert.equal(bash(inCase('git status'), '/work/pub'), null);
+});

@@ -138,13 +138,14 @@ each case has a test and asks (or denies, where it makes a repo public).
   push
 - [x] Check for new false alarms: about 32,000 commands from daily use were
   replayed through 0.1.3 and the new version. The first run asked 57 new
-  questions in private repos; the final version asks 5. 300,000 damaged
+  questions in private repos; the final version asks 4. 300,000 damaged
   copies of those commands caused no crash.
 - [x] Independent review of the fixes, and generated commands run in real
   shells with a fake `git` and `gh` to compare what ran with what the guard
   said (`docs/mistakes.md`, entry 13)
 - [x] Second review: continued lines, `;;` on its own line, quoted file names
-  in redirections, a time limit on the lookups
+  in redirections, a time limit on the lookups, and addresses or directories
+  the command computes (`git -C $(…) push`)
 
 ## Next: gaps found while fixing these
 Seen while working on 0.2.0 and left out of it. Same acceptance: a failing
@@ -161,9 +162,9 @@ test first, then a decision of ask or deny.
   `[scriptblock]::Create`
 - [ ] A `cd` in only one branch of an `if` or after `||`: the guard assumes it
   happened, so the push after it is checked in that directory only
-- [ ] Commands in `$( … )` inside a quoted string are matched with patterns
-  instead of being parsed. So `out="$(git push)"` asks in a private repo too,
-  and a push after another quoted `$( … )` in there can be missed
+- [ ] Commands in `$( … )` are matched with patterns instead of being parsed.
+  So `out=$(git push)` asks in a private repo too, and inside a quoted
+  `"$( … )"` a push after another quoted `$( … )` can be missed
 - [ ] False deny: a PR body given as `--body-file - <<EOF` that contains
   `"private": false`
 - [ ] Commands nested more than three shells deep pass without a question
