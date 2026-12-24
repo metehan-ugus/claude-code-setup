@@ -21,7 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Intel: jobs for the arm64 macOS runners often waited until GitHub
+        # cancelled them, without ever getting a machine.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
         node: [18, 22]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
